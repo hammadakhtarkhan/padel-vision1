@@ -16,6 +16,8 @@ export type HomographyMatrix = [
 
 export const PADEL_COURT_WIDTH_M = 10;
 export const PADEL_COURT_LENGTH_M = 20;
+/** The net runs across the middle of the court. */
+export const NET_Y_M = PADEL_COURT_LENGTH_M / 2;
 export const PADEL_GLASS_END_HEIGHT_M = 3.0;
 export const PADEL_GLASS_SIDE_WALL_LEN_M = 4.0;
 

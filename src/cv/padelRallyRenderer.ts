@@ -1,11 +1,14 @@
 import {
   buildCourtHomographies,
   DEFAULT_NORMALIZED_COURT_CORNERS,
+  NET_Y_M,
   PADEL_COURT_LENGTH_M,
   type Point2D,
 } from './homography';
 import { projectPoint, recoverCamera, type ProjectionMatrix } from './camera';
-import { RallySimulation, type RallyScenarioId } from './rallySimulation';
+import { drawPlayer, KITS } from './drawPlayer';
+import { planPlayers, type PlayerMotion } from './playerMotion';
+import { rallyContacts, RallySimulation, type RallyScenarioId } from './rallySimulation';
 
 /**
  * Runs a simulated rally and renders a broadcast-perspective court video frame
@@ -19,6 +22,7 @@ export class PadelRallyVideoSynthesizer {
   private camera: ProjectionMatrix;
 
   private simulation = new RallySimulation();
+  private players: PlayerMotion[] = [];
 
   constructor(width = 960, height = 540) {
     this.width = width;
@@ -35,10 +39,12 @@ export class PadelRallyVideoSynthesizer {
     const camera = recoverCamera(h.courtToPixel, width, height);
     if (!camera) throw new Error('Could not recover default camera');
     this.camera = camera;
+    this.setScenario('bandeja-glass');
   }
 
   public setScenario(id: RallyScenarioId): void {
     this.simulation.setScenario(id);
+    this.players = planPlayers(rallyContacts(id), this.simulation.getDuration());
   }
 
   public getTime(): number {
@@ -187,6 +193,17 @@ export class PadelRallyVideoSynthesizer {
     drawSideGlass(0, 16, 20, 3.0);
     drawSideGlass(10, 16, 20, 3.0);
 
+    const time = this.simulation.getTime();
+    const drawTeam = (onSide: (y: number) => boolean) =>
+      this.players
+        .map((motion, i) => ({ pose: motion.poseAt(time), kit: KITS[i] }))
+        .filter(({ pose }) => onSide(pose.ground.y))
+        .sort((a, b) => a.pose.ground.y - b.pose.ground.y)
+        .forEach(({ pose, kit }) => drawPlayer(ctx, this.camera, pose, kit));
+
+    // Players beyond the net are partly hidden by it
+    drawTeam((y) => y <= NET_Y_M);
+
     // Center Net (y = 10, height = 0.88m)
     const nL0 = this.project3D(0, 10, 0);
     const nR0 = this.project3D(10, 10, 0);
@@ -207,41 +224,7 @@ export class PadelRallyVideoSynthesizer {
     ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Subtle moving player silhouettes (using cool navy/crimson colors so they don't trigger yellow ball HSV mask)
-    const drawPlayer = (pxM: number, pyM: number, jersey: string) => {
-      const foot = this.project3D(pxM, pyM, 0);
-      const head = this.project3D(pxM, pyM, 1.75);
-      const heightPx = Math.max(24, foot.y - head.y);
-      const bodyW = heightPx * 0.32;
-
-      // Ground shadow
-      ctx.beginPath();
-      ctx.ellipse(foot.x, foot.y, bodyW * 0.65, bodyW * 0.25, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
-      ctx.fill();
-
-      // Torso
-      ctx.fillStyle = jersey;
-      ctx.beginPath();
-      ctx.roundRect(foot.x - bodyW / 2, head.y + heightPx * 0.22, bodyW, heightPx * 0.45, 5);
-      ctx.fill();
-
-      // Shorts
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(foot.x - bodyW * 0.42, head.y + heightPx * 0.65, bodyW * 0.84, heightPx * 0.22);
-
-      // Head
-      ctx.beginPath();
-      ctx.arc(foot.x, head.y + heightPx * 0.12, bodyW * 0.3, 0, Math.PI * 2);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fill();
-    };
-
-    const sway = Math.sin(this.simulation.getTime() * 1.8) * 0.55;
-    drawPlayer(2.6 + sway, 3.2, '#334155');
-    drawPlayer(7.4 - sway * 0.8, 3.8, '#334155');
-    drawPlayer(2.9 - sway * 0.6, 16.4, '#b91c1c');
-    drawPlayer(7.2 + sway * 0.7, 15.8, '#b91c1c');
+    drawTeam((y) => y > NET_Y_M);
 
     // Ball shadow on court floor
     const ball = this.simulation.getBall();
@@ -251,8 +234,8 @@ export class PadelRallyVideoSynthesizer {
     ctx.ellipse(
       shadowPos.x,
       shadowPos.y,
-      6.5 * shadowScale,
-      3.0 * shadowScale,
+      4.6 * shadowScale,
+      2.0 * shadowScale,
       0,
       0,
       Math.PI * 2
@@ -263,7 +246,8 @@ export class PadelRallyVideoSynthesizer {
     // Optic-yellow pressurized padel ball
     const ballPos = this.project3D(ball.x, ball.y, ball.z);
     const depthScale = 0.62 + (ball.y / PADEL_COURT_LENGTH_M) * 0.68;
-    const radiusPx = Math.max(5.5, 7.8 * depthScale);
+    // About twice life size, so the ball stays visible at this resolution
+    const radiusPx = Math.max(3.6, 5 * depthScale);
 
     const ballGrad = ctx.createRadialGradient(
       ballPos.x - radiusPx * 0.28,

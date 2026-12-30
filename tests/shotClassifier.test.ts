@@ -7,9 +7,9 @@ describe('ShotClassifier', () => {
 
   it('names the scripted strokes', () => {
     const bandeja = analyseRally('bandeja-glass', 60, 0.8);
-    expect(shotNear(bandeja, 1.8)?.shotType).toBe('Lob');
-    expect(shotNear(bandeja, 3.7)?.shotType).toBe('Bandeja');
-    expect(shotNear(analyseRally('fast-drive', 60, 0.8), 5.9)?.shotType).toBe('Smash');
+    expect(shotNear(bandeja, 1.55)?.shotType).toBe('Lob');
+    expect(shotNear(bandeja, 2.98)?.shotType).toBe('Bandeja');
+    expect(shotNear(analyseRally('fast-drive', 60, 0.8), 4.37)?.shotType).toBe('Smash');
   });
 
   it('does not see smashes in a lob rally', () => {
@@ -25,7 +25,7 @@ describe('ShotClassifier', () => {
     for (const hit of hits) {
       const shot = shotNear(run, hit.time);
       expect(shot).toBeDefined();
-      expect(Math.abs(shot!.speedKmh - hit.speedKmh)).toBeLessThan(8);
+      expect(Math.abs(shot!.speedKmh - hit.speedKmh)).toBeLessThan(6);
     }
   });
 });

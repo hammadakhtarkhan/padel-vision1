@@ -38,16 +38,16 @@ describe('BallFlightEstimator', () => {
 
   it('finds the bounces of the demo rallies with realistic detection noise', () => {
     const r = overAllRallies(0.8);
-    expect(r.hits / (r.hits + r.missed)).toBeGreaterThan(0.8);
+    expect(r.hits / (r.hits + r.missed)).toBeGreaterThan(0.95);
     expect(r.falsePositives).toBeLessThanOrEqual(2);
-    expect(r.medianSpeedError).toBeLessThan(3.5);
+    expect(r.medianSpeedError).toBeLessThan(2.5);
   });
 
   it('degrades gracefully when detections are noisy', () => {
     const r = overAllRallies(2);
-    expect(r.hits / (r.hits + r.missed)).toBeGreaterThan(0.75);
+    expect(r.hits / (r.hits + r.missed)).toBeGreaterThan(0.85);
     expect(r.falsePositives).toBeLessThanOrEqual(4);
-    expect(r.medianSpeedError).toBeLessThan(7);
+    expect(r.medianSpeedError).toBeLessThan(5);
   });
 
   it('starts over after losing the ball and never invents a state without a camera', () => {

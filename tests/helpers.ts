@@ -46,7 +46,6 @@ export function analyseRally(scenario: RallyScenarioId, fps: number, noisePx: nu
   const shots: ClassifiedShotEvent[] = [];
   const speedErrorsKmh: number[] = [];
   const seen = new Set<string>();
-  let previous = { ...sim.getBall() };
 
   for (let i = 0; i < sim.getDuration() * fps - 2; i++) {
     sim.step(1 / fps);
@@ -59,11 +58,6 @@ export function analyseRally(scenario: RallyScenarioId, fps: number, noisePx: nu
       if (!seen.has(id)) truth.push({ kind: e.surface, time: e.time, x: e.x, y: e.y, speedKmh: trueSpeed });
       seen.add(id);
     }
-    // Scripted hits move the ball to the player, which free flight never does this fast
-    if (Math.hypot(ball.x - previous.x, ball.y - previous.y) > 1.2) {
-      truth.push({ kind: 'racket', time: t, x: ball.x, y: ball.y, speedKmh: trueSpeed });
-    }
-    previous = ball;
 
     const px = projectPoint(camera, ball);
     const found = estimator.step(t, { x: px.x + noise() * noisePx, y: px.y + noise() * noisePx });

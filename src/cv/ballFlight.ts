@@ -81,6 +81,7 @@ type HypothesisKind =
   | 'side-glass'
   | 'ground+back-glass'
   | 'ground+side-glass'
+  | 'back-glass+side-glass'
   | 'racket'
   | 'new-ball';
 
@@ -275,12 +276,12 @@ function hypotheses(arriving: Fit, relinearize: (constrained: Fit) => Fit): Hypo
   ];
 
   // A player hits the ball at a reachable height and can send it anywhere
-  const hit = meet([{ axis: 2, value: 1.2, sigma: 0.8 }]);
+  const hit = meet([{ axis: 2, value: 1.2, sigma: 0.6 }]);
   const hitCov = diag([0.25, 0.25, 0.09, 36, 225, 20]);
   for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) hitCov[i][j] += hit.cov[i][j];
   out.push({
     kind: 'racket',
-    cost: hit.cost + 4,
+    cost: hit.cost + 6,
     before: hit,
     prior: { mean: [...hit.mean.slice(0, 3), 0, 0, 1.5], cov: hitCov },
   });
@@ -322,6 +323,24 @@ function hypotheses(arriving: Fit, relinearize: (constrained: Fit) => Fit): Hypo
         before: b,
         // Floor and glass are hit moments apart, not at the same instant
         prior: low ? applyImpact(b, gain, 0.8, 0.12) : applyImpact(b, gain),
+      });
+    }
+  }
+
+  // Straight into a corner: both walls within a moment of each other
+  for (const [y, dirY] of [[0, -1], [PADEL_COURT_LENGTH_M, 1]]) {
+    for (const [x, dirX] of [[0, -1], [PADEL_COURT_WIDTH_M, 1]]) {
+      const b = meet([
+        { axis: 1, value: y - dirY * BALL_RADIUS_M, sigma: 0.2 },
+        { axis: 0, value: x - dirX * BALL_RADIUS_M, sigma: 0.2 },
+      ]);
+      const [, , z, vx, vy] = b.mean;
+      if (vx * dirX <= 0 || vy * dirY <= 0 || z > 4.2 || z < -0.3) continue;
+      out.push({
+        kind: 'back-glass+side-glass',
+        cost: b.cost + 3,
+        before: b,
+        prior: applyImpact(b, [-GLASS_GAIN, -GLASS_GAIN, 0.95], 0.8, 0.12),
       });
     }
   }

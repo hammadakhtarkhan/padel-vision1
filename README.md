@@ -60,14 +60,15 @@ Speeds are only shown once the flight has been observed for long enough to be tr
 
 ## Accuracy
 
-Measured on the three built-in demo rallies at 30 and 60 fps, where the true values are known:
+Measured on the three built-in demo rallies at 30 and 60 fps, where the true values are known.
+The demos follow the same physics the method assumes, so expect lower accuracy on real footage:
 
 | | Result |
 |---|---|
-| Bounces found | 59 of 66, no false ones |
-| Racket hits found | 18 of 20 |
-| Typical speed error in flight | about 1.3 km/h |
-| Average shot speed error | about 3 km/h |
+| Bounces found | 50 of 50, one false |
+| Racket hits found | 19 of 20 |
+| Typical speed error in flight | about 1 km/h |
+| Average shot speed error | about 2 km/h |
 
 `npm test` runs similar checks with simulated detection noise.
 
@@ -85,7 +86,7 @@ Measured on the three built-in demo rallies at 30 and 60 fps, where the true val
 ## Project layout
 
 ```
-src/cv/           Detection, tracking, camera, 3D flight, simulation (no UI)
+src/cv/           Detection, tracking, camera, 3D flight, demo rallies and players (no UI)
 src/components/   React views; pipeline/ holds the parts of the live view
 src/data/         Source files of the downloadable Python project
 src/utils/        ZIP, JSON and CSV export
