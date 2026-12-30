@@ -129,7 +129,15 @@ export function FrameExtractorView() {
       video.onerror = () => reject(new Error('Unable to decode video file'));
     }).catch(() => {}); // reported below: a failed video has no duration
 
-    if (!video.duration || Number.isNaN(video.duration)) {
+    if (video.duration === Infinity) {
+      // Browser-recorded WebM files only learn their length by seeking past the end
+      await new Promise<void>((res) => {
+        video.onseeked = () => res();
+        video.currentTime = 1e7;
+      });
+    }
+
+    if (!video.duration || !Number.isFinite(video.duration)) {
       URL.revokeObjectURL(url);
       setExtracting(false);
       setExtractError(
