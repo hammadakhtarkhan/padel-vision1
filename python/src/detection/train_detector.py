@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 from ultralytics import YOLO
 
 
@@ -21,7 +22,8 @@ def main():
         epochs=args.epochs,
         imgsz=args.imgsz,
         batch=args.batch,
-        project="runs/detect",
+        # Absolute, because ultralytics nests relative paths inside its own runs folder
+        project=str(Path("runs/detect").resolve()),
         name=args.name,
         exist_ok=True,
         patience=15,
