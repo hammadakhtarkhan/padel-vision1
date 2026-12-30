@@ -30,11 +30,12 @@ const SUMMARIES: Array<[path: string, summary: string]> = [
   ['scripts/extract_all_frames.py', 'Batch-extracts every 4th frame (max 400 per clip) from all videos in data/raw_videos/.'],
   ['scripts/prepare_dataset.py', 'Organizes Roboflow YOLOv8 export into data/padel_ball_dataset/ and validates data.yaml.'],
   ['scripts/train_ball_detector.py', 'One-command wrapper launching YOLOv8 training with recommended padel hyperparameters.'],
+  ['notebooks/train_ball_detector_colab.ipynb', 'Google Colab notebook that trains the ball detector on the PadelTracker100 research dataset.'],
   ['TRAINING_GUIDE.md', '6-phase guide covering footage collection, frame extraction, Roboflow annotation, training, and debugging.'],
 ];
 
 const sources = import.meta.glob<string>(
-  ['../../python/**/*.{py,md,yaml,txt}', '!../../python/{tests,venv,.venv}/**'],
+  ['../../python/**/*.{py,md,yaml,txt,ipynb}', '!../../python/{tests,venv,.venv}/**'],
   { query: '?raw', import: 'default', eager: true }
 );
 

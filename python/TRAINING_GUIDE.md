@@ -1,5 +1,9 @@
 # PadelVision Complete Training Guide
 
+**No labeled footage yet?** Open `notebooks/train_ball_detector_colab.ipynb` in [Google Colab](https://colab.research.google.com)
+(File > Upload notebook). It trains on two professional matches from the PadelTracker100 research dataset, using
+Colab's GPU. The phases below are for training on your own footage, which you will still want for your own courts.
+
 ## Phase 1: Collect Videos
 - Collect 15-25 short 1080p clips (10-40s rallies) across side, rear, and high camera angles.
 - Include indoor/outdoor lighting and place all MP4s in `data/raw_videos/`.

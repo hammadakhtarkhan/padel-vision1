@@ -7,7 +7,7 @@ describe('downloadable Python project', () => {
   it('offers every source file of /python', () => {
     const onDisk = (readdirSync('python', { recursive: true }) as string[])
       .map((p) => p.replaceAll('\\', '/'))
-      .filter((p) => /\.(py|md|yaml|txt)$/.test(p) && !/^(tests|data|output|runs|\.?venv)\//.test(p));
+      .filter((p) => /\.(py|md|yaml|txt|ipynb)$/.test(p) && !/^(tests|data|output|runs|\.?venv)\//.test(p));
     expect(PADEL_VISION_FILES.map((f) => f.path).sort()).toEqual(onDisk.sort());
   });
 

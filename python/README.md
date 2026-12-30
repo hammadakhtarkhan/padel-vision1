@@ -70,4 +70,7 @@ To make them the default, edit `default_corners_norm` in `configs/config.yaml`.
 ## Limitations
 
 - Needs a fixed camera and normal playback speed. Slow-motion clips give wrong speeds.
-- Results depend on the ball detector you train; no trained weights are included.
+- Results depend on the ball detector you train; no trained weights are included. To get started without
+  your own labels, see `notebooks/train_ball_detector_colab.ipynb`.
+- Ultralytics YOLO is AGPL-3.0. Shipping a trained model in a product means publishing the project under
+  AGPL-3.0 or buying an Ultralytics license.

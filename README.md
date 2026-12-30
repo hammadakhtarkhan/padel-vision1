@@ -88,7 +88,8 @@ The demos follow the same physics the method assumes, so expect lower accuracy o
 - Detection in the browser uses color and motion, not a trained neural network. Other small
   yellow moving objects can confuse it. **Motion-First** mode is less accurate.
 - Very fast smashes can read low, since the ball is only visible for a few frames.
-- The Python project has no trained weights. Training needs your own labeled footage.
+- The Python project has no trained weights. A Colab notebook in `python/notebooks/` trains them on a public
+  research dataset. This project is MIT licensed, but Ultralytics YOLO and models trained with it are AGPL-3.0.
 
 ## Project layout
 
