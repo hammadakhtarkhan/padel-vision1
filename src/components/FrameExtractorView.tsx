@@ -212,7 +212,7 @@ export function FrameExtractorView() {
 
     entries.push({
       path: 'padel_ball_dataset/data.yaml',
-      content: `train: ../train/images\nval: ../valid/images\ntest: ../test/images\n\nnc: 1\nnames: ['ball']\n`,
+      content: `train: train/images\nval: valid/images\n\nnc: 1\nnames: ['ball']\n`,
     });
 
     frames.forEach((f, idx) => {

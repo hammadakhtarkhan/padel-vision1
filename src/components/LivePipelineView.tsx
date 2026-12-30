@@ -62,7 +62,12 @@ const MAX_LOGGED_EVENTS = 500;
 const SHOWN_SPEED_ERROR = 0.3;
 const PEAK_SPEED_ERROR = 0.2;
 
-export function LivePipelineView() {
+interface LivePipelineViewProps {
+  /** False while another tab is shown; processing pauses but nothing is lost. */
+  active: boolean;
+}
+
+export function LivePipelineView({ active }: LivePipelineViewProps) {
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoElemRef = useRef<HTMLVideoElement | null>(null);
   const videoBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -127,6 +132,10 @@ export function LivePipelineView() {
   const shownSpeedKmhRef = useRef(0);
   const mediaTimeRef = useRef<number | null>(null);
   const lastSimTimeRef = useRef(-1);
+  /** Total length of the demo rallies already played, so that logged times keep increasing. */
+  const demoElapsedRef = useRef(0);
+  /** True while seeking to the end of a video just to learn its length. */
+  const probingLengthRef = useRef(false);
   const lastBounceTraceRef = useRef<BounceTrace | null>(null);
   const lastVideoTimeRef = useRef(-1);
   const cachedCvRef = useRef<{
@@ -156,6 +165,7 @@ export function LivePipelineView() {
     calibratingCorners,
     courtCorners,
     sourceMode,
+    active,
   });
   configRef.current = {
     isPlaying,
@@ -166,6 +176,7 @@ export function LivePipelineView() {
     calibratingCorners,
     courtCorners,
     sourceMode,
+    active,
   };
 
   const resetPipelineState = useCallback(() => {
@@ -185,6 +196,8 @@ export function LivePipelineView() {
     speedSumRef.current = 0;
     speedCountRef.current = 0;
     frameCounterRef.current = 0;
+    demoElapsedRef.current = 0;
+    lastSimTimeRef.current = -1;
     maeSumRef.current = 0;
     maeCountRef.current = 0;
     setTrailCourt([]);
@@ -218,11 +231,12 @@ export function LivePipelineView() {
     buf.width = CANVAS_W;
     buf.height = CANVAS_H;
     videoBufferCanvasRef.current = buf;
-
-    return () => {
-      if (uploadedUrl) URL.revokeObjectURL(uploadedUrl);
-    };
   }, []);
+
+  useEffect(() => {
+    if (!uploadedUrl) return;
+    return () => URL.revokeObjectURL(uploadedUrl);
+  }, [uploadedUrl]);
 
   // Handle scenario switching
   const handleScenarioChange = (id: RallyScenarioId) => {
@@ -237,10 +251,11 @@ export function LivePipelineView() {
   // Handle user MP4/WebM upload
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // lets the same file be picked again
     if (!file) return;
-    if (uploadedUrl) URL.revokeObjectURL(uploadedUrl);
     const url = URL.createObjectURL(file);
     setVideoError(null);
+    probingLengthRef.current = false;
     setUploadedUrl(url);
     setUploadedName(file.name);
     setVideoTime(0);
@@ -266,6 +281,7 @@ export function LivePipelineView() {
       lastTimestamp = now;
 
       const cfg = configRef.current;
+      if (!cfg.active) return;
       const displayCanvas = displayCanvasRef.current;
       if (!displayCanvas) return;
       const dCtx = displayCanvas.getContext('2d');
@@ -293,7 +309,7 @@ export function LivePipelineView() {
       } else {
         const vid = videoElemRef.current;
         const buf = videoBufferCanvasRef.current;
-        if (!vid || !buf || vid.readyState < 2) return;
+        if (!vid || !buf || vid.readyState < 2 || probingLengthRef.current) return;
 
         // Prefer the exact timestamp of the frame on screen; currentTime runs on between frames
         const currVidTime = mediaTimeRef.current ?? vid.currentTime;
@@ -392,8 +408,12 @@ export function LivePipelineView() {
           if (simTimeSec < lastSimTimeRef.current) {
             flight.reset();
             shotClassifierRef.current.reset();
+            if (cfg.sourceMode === 'synthetic') {
+              demoElapsedRef.current += synthRef.current?.getDuration() ?? 0;
+            }
           }
           lastSimTimeRef.current = simTimeSec;
+          const clockOffset = cfg.sourceMode === 'synthetic' ? demoElapsedRef.current : 0;
 
           // Detections index pixels, the camera model measures from the pixel's corner
           const m = state?.measurement;
@@ -432,7 +452,7 @@ export function LivePipelineView() {
             };
             const ev: LoggedBounceEvent = {
               id: bounceIdRef.current++,
-              timeSec: impact.timeSec,
+              timeSec: clockOffset + impact.timeSec,
               surface: impact.kind,
               courtX: Math.max(0, Math.min(PADEL_COURT_WIDTH_M, impact.position.x)),
               courtY: Math.max(0, Math.min(PADEL_COURT_LENGTH_M, impact.position.y)),
@@ -446,7 +466,9 @@ export function LivePipelineView() {
             trace.postArcPx.push({ x: state.cx, y: state.cy });
           }
 
-          const shots = shotClassifierRef.current.step(simTimeSec, impacts, ball);
+          const shots = shotClassifierRef.current
+            .step(simTimeSec, impacts, ball)
+            .map((s) => ({ ...s, timeSec: clockOffset + s.timeSec }));
           if (shots.length > 0) {
             // Logged shots are measured over their whole flight, so they also count for the peak
             peakSpeedRef.current = Math.max(peakSpeedRef.current, ...shots.map((q) => q.speedKmh));
@@ -560,14 +582,14 @@ export function LivePipelineView() {
   // Control uploaded video element playback & rate in sync with controls
   useEffect(() => {
     const vid = videoElemRef.current;
-    if (!vid || sourceMode !== 'uploaded') return;
+    if (!vid) return;
     vid.playbackRate = playbackRate;
-    if (isPlaying) {
+    if (isPlaying && active && sourceMode === 'uploaded') {
       vid.play().catch(() => {});
     } else {
       vid.pause();
     }
-  }, [isPlaying, sourceMode, uploadedUrl, playbackRate]);
+  }, [isPlaying, active, sourceMode, uploadedUrl, playbackRate]);
 
   // Pointer handlers for 4-corner Homography calibration
   const getNormalizedPointer = (e: React.PointerEvent<HTMLCanvasElement>): Point2D => {
@@ -651,6 +673,12 @@ export function LivePipelineView() {
     resetPipelineState();
   };
 
+  const handleTogglePlay = () => {
+    // Playing again from the end is a new analysis of the same video
+    if (!isPlaying && sourceMode === 'uploaded' && videoElemRef.current?.ended) handleReset();
+    setIsPlaying((p) => !p);
+  };
+
   const handleTrackerMode = (mode: TrackerMode) => {
     setTrackerMode(mode);
     (mode === 'kalman' ? kalmanRef : byteTrackRef).current.reset();
@@ -662,6 +690,9 @@ export function LivePipelineView() {
   };
 
   const handleSeek = (timeSec: number) => {
+    // Whatever comes after this point is about to be analysed again
+    setBounceLog((prev) => prev.filter((b) => b.timeSec < timeSec));
+    setShotLog((prev) => prev.filter((s) => s.timeSec < timeSec));
     setVideoTime(timeSec);
     if (videoElemRef.current) videoElemRef.current.currentTime = timeSec;
     lastVideoTimeRef.current = -1;
@@ -693,7 +724,6 @@ export function LivePipelineView() {
         <video
           ref={videoElemRef}
           src={uploadedUrl}
-          loop
           muted
           playsInline
           preload="auto"
@@ -703,7 +733,16 @@ export function LivePipelineView() {
             vid.playbackRate = playbackRate;
             // Browser-recorded WebM files only learn their length by seeking past the end
             if (vid.duration === Infinity) {
-              vid.addEventListener('seeked', () => (vid.currentTime = 0), { once: true });
+              probingLengthRef.current = true;
+              vid.addEventListener(
+                'seeked',
+                () => {
+                  probingLengthRef.current = false;
+                  vid.currentTime = 0;
+                  if (configRef.current.isPlaying) vid.play().catch(() => {});
+                },
+                { once: true }
+              );
               vid.currentTime = 1e7;
             }
           }}
@@ -713,6 +752,11 @@ export function LivePipelineView() {
           }}
           onLoadedData={() => {
             if (isPlaying) videoElemRef.current?.play().catch(() => {});
+          }}
+          onEnded={(e) => {
+            // Stop instead of looping, so that every bounce is counted once. The event can also
+            // arrive late from the length check above, when the video is already back at the start
+            if (!probingLengthRef.current && e.currentTarget.ended) setIsPlaying(false);
           }}
           onError={() => {
             setVideoError('Browser could not decode this video codec. Try an H.264 MP4 or WebM file.');
@@ -805,7 +849,7 @@ export function LivePipelineView() {
 
           <PipelineToolbar
             isPlaying={isPlaying}
-            onTogglePlay={() => setIsPlaying((p) => !p)}
+            onTogglePlay={handleTogglePlay}
             onReset={handleReset}
             trackerMode={trackerMode}
             onTrackerMode={handleTrackerMode}

@@ -1,0 +1,32 @@
+detection:
+  model_path: runs/detect/padel_ball/weights/best.pt
+  conf_threshold: 0.25
+  iou_threshold: 0.45
+  imgsz: 640
+  tile_sahi: false
+  tile_overlap: 0.20
+
+tracking:
+  default_tracker: kalman   # kalman | bytetrack
+  max_lost_frames: 15
+  kalman_process_noise: 18.0
+  kalman_measurement_noise: 12.0
+  bytetrack_high_thresh: 0.45
+  bytetrack_low_thresh: 0.15
+
+court:
+  # Where the four floor corners appear in YOUR video, as fractions of width and height:
+  # far-left, far-right, near-right, near-left. Speeds and positions depend directly on these.
+  # The --corners option of src.main overrides them for a single run.
+  default_corners_norm:
+    - [0.295, 0.255]
+    - [0.705, 0.255]
+    - [0.875, 0.865]
+    - [0.125, 0.865]
+
+trajectory:
+  gravity_mps2: 9.81
+  air_drag: 0.20
+  ground_restitution: 0.74
+  glass_restitution: 0.80
+  prediction_horizon_sec: 1.6

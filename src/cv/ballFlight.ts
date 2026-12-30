@@ -31,6 +31,8 @@ const MIN_GATE_PX = 4;
 const JUMP_PX = 45;
 const MAX_GAP_SEC = 0.35;
 const MAX_SAMPLES = 60;
+/** Flight needed after first sight of the ball before an impact is believed. */
+const MIN_FIRST_FLIGHT_SEC = 0.25;
 
 export type ImpactKind = 'ground' | 'back-glass' | 'side-glass' | 'racket';
 
@@ -382,6 +384,8 @@ export class BallFlightEstimator {
   private pendingFrom = 0;
   private lastT = -Infinity;
   private noisePx = INITIAL_NOISE_PX;
+  /** True from the first sight of the ball until its first impact. */
+  private justStarted = true;
 
   public setCamera(camera: ProjectionMatrix | null): void {
     if (this.camera && camera && camera.every((v, i) => v === this.camera?.[i])) return;
@@ -391,6 +395,12 @@ export class BallFlightEstimator {
   }
 
   public reset(): void {
+    this.justStarted = true;
+    this.restart();
+  }
+
+  /** Forgets the current flight, e.g. after losing the ball in the middle of a rally. */
+  private restart(): void {
     this.prior = NEW_BALL;
     this.samples = [];
     this.fit = null;
@@ -401,7 +411,7 @@ export class BallFlightEstimator {
   /** Feeds one measured ball position; returns any impacts that were just decided. */
   public step(timeSec: number, measured: Point2D | null): Impact[] {
     if (!this.camera) return [];
-    if (timeSec < this.lastT || timeSec - this.lastT > MAX_GAP_SEC) this.reset();
+    if (timeSec < this.lastT || timeSec - this.lastT > MAX_GAP_SEC) this.restart();
     if (!measured) return [];
     this.lastT = timeSec;
     const impacts: Impact[] = [];
@@ -496,18 +506,19 @@ export class BallFlightEstimator {
     if (!P) return;
     const best = this.explain();
     if (!best) {
-      this.reset();
+      this.restart();
       return;
     }
     if (!isPlausible(best.after.mean)) {
       const recent = this.pending;
       const now = this.lastT;
-      this.reset();
+      this.restart();
       this.lastT = now;
       for (const q of recent.slice(-3)) this.consume(q, out);
       return;
     }
-    this.report(best, out);
+    if (!this.justStarted || best.t - this.startT >= MIN_FIRST_FLIGHT_SEC) this.report(best, out);
+    this.justStarted = false;
 
     // Start the next segment at the impact and replay what was seen since, so that a second
     // impact shortly after the first one is still found

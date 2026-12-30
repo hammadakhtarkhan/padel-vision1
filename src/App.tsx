@@ -42,8 +42,13 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {activeTab === 'pipeline' && <LivePipelineView />}
-        {activeTab === 'extractor' && <FrameExtractorView />}
+        {/* These two hold the user's work (videos, results, labels), so they stay mounted */}
+        <div hidden={activeTab !== 'pipeline'}>
+          <LivePipelineView active={activeTab === 'pipeline'} />
+        </div>
+        <div hidden={activeTab !== 'extractor'}>
+          <FrameExtractorView />
+        </div>
         {activeTab === 'codebase' && <CodebaseView onExportProject={handleExportProject} />}
         {activeTab === 'guide' && <TrainingGuideView />}
       </main>

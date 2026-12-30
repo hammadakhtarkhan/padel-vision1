@@ -36,6 +36,13 @@ npm run dev      # http://localhost:3000
 | `npm run lint` | Type check |
 | `npm test` | Tests, including accuracy checks |
 
+The Python project has its own [README](python/README.md). Its tests need no trained model:
+
+```bash
+pip install numpy opencv-python-headless PyYAML pytest
+pytest python
+```
+
 ## Analysing your own video
 
 1. Use a clip from a **fixed camera** at **normal speed**, with all four court corners visible.
@@ -66,6 +73,7 @@ The demos follow the same physics the method assumes, so expect lower accuracy o
 | | Result |
 |---|---|
 | Bounces found | 50 of 50, one false |
+| Bounces found with uneven frame timing | 1,499 of 1,500, 40 false (180 simulated rallies) |
 | Racket hits found | 19 of 20 |
 | Typical speed error in flight | about 1 km/h |
 | Average shot speed error | about 2 km/h |
@@ -80,17 +88,17 @@ The demos follow the same physics the method assumes, so expect lower accuracy o
 - Detection in the browser uses color and motion, not a trained neural network. Other small
   yellow moving objects can confuse it. **Motion-First** mode is less accurate.
 - Very fast smashes can read low, since the ball is only visible for a few frames.
-- The downloadable Python project still estimates speed on the court plane, which overstates
-  the speed of a ball in the air. Prefer the browser version for measurements.
+- The Python project has no trained weights. Training needs your own labeled footage.
 
 ## Project layout
 
 ```
 src/cv/           Detection, tracking, camera, 3D flight, demo rallies and players (no UI)
 src/components/   React views; pipeline/ holds the parts of the live view
-src/data/         Source files of the downloadable Python project
+src/data/         List of the Python files offered for download
 src/utils/        ZIP, JSON and CSV export
 tests/            Unit and accuracy tests
+python/           Offline version: YOLOv8 training and video processing, with its own tests
 ```
 
 ## License
