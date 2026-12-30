@@ -320,7 +320,7 @@ export function LivePipelineView() {
           frameImageData = synth.step(dtSec);
           frameCounterRef.current += 1;
         } else {
-          frameImageData = synth.step(0.0001);
+          frameImageData = synth.renderCurrentFrame();
           shouldRunCv = cachedCvRef.current === null;
         }
         simTimeSec = synth.getTime();
@@ -510,7 +510,9 @@ export function LivePipelineView() {
                 : null,
             });
             if (emittedShot) {
-              setShotLog((prev) => [emittedShot, ...prev].slice(0, 20));
+              // The classifier runs on a monotonic clock; log shots on the same clock as bounces
+              const loggedShot = { ...emittedShot, timeSec: simTimeSec };
+              setShotLog((prev) => [loggedShot, ...prev].slice(0, 20));
             }
             liveShot = shotClassifierRef.current.getCurrentEstimate();
           }

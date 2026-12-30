@@ -24,6 +24,19 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * The detector needs a previous frame to measure motion, so it never finds a ball in the
+ * first frame of a clip. Label that frame by comparing it against the frame that follows.
+ */
+function labelFirstFrame(frame: ExtractedFrame, first: ImageData, next: ImageData): void {
+  const detector = new PixelBallDetector();
+  detector.detect(next, { confThreshold: 0.25 });
+  const top = detector.detect(first, { confThreshold: 0.25 })[0];
+  if (!top) return;
+  frame.bbox = { x: top.x, y: top.y, w: top.w, h: top.h };
+  frame.conf = top.conf;
+}
+
 export function FrameExtractorView() {
   const [everyN, setEveryN] = useState(4);
   const [maxFrames, setMaxFrames] = useState(32);
@@ -59,6 +72,7 @@ export function FrameExtractorView() {
     }
 
     const extracted: ExtractedFrame[] = [];
+    let firstImage: ImageData | null = null;
     const totalToGenerate = Math.min(60, maxFrames);
     const stepDt = (1 / 30) * everyN;
 
@@ -80,6 +94,8 @@ export function FrameExtractorView() {
         bbox: top ? { x: top.x, y: top.y, w: top.w, h: top.h } : null,
         conf: top ? top.conf : null,
       });
+      if (i === 0) firstImage = imgData;
+      else if (i === 1 && firstImage) labelFirstFrame(extracted[0], firstImage, imgData);
       setProgress(Math.round(((i + 1) / totalToGenerate) * 100));
     }
 
@@ -133,6 +149,7 @@ export function FrameExtractorView() {
     const timeStep = everyN / assumedFps;
     const maxCount = Math.min(maxFrames, Math.floor(video.duration / timeStep));
     const extracted: ExtractedFrame[] = [];
+    let firstImage: ImageData | null = null;
 
     for (let i = 0; i < maxCount; i++) {
       const seekTime = i * timeStep;
@@ -154,6 +171,8 @@ export function FrameExtractorView() {
         bbox: top ? { x: top.x, y: top.y, w: top.w, h: top.h } : null,
         conf: top ? top.conf : null,
       });
+      if (i === 0) firstImage = imgData;
+      else if (i === 1 && firstImage) labelFirstFrame(extracted[0], firstImage, imgData);
 
       setProgress(Math.round(((i + 1) / Math.max(1, maxCount)) * 100));
     }

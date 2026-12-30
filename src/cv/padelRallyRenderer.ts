@@ -255,6 +255,11 @@ export class PadelRallyVideoSynthesizer {
       this.actualEvents = this.actualEvents.slice(-20);
     }
 
+    return this.renderCurrentFrame();
+  }
+
+  /** Renders the current state without advancing the simulation (used while paused). */
+  public renderCurrentFrame(): ImageData {
     this.renderFrame();
     return this.ctx.getImageData(0, 0, this.width, this.height);
   }
