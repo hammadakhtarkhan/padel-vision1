@@ -18,7 +18,7 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string }> = [
 export function TopBar({ activeTab, onSelectTab, onExportProject }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-[1440px] mx-auto px-6 flex flex-wrap md:flex-nowrap items-center justify-between gap-x-8 md:h-16">
         {/* Zone 1: Single-element brand wordmark */}
         <button
           type="button"
@@ -29,7 +29,10 @@ export function TopBar({ activeTab, onSelectTab, onExportProject }: TopBarProps)
         </button>
 
         {/* Zone 2: Clean single-line text navigation links */}
-        <nav aria-label="Primary sections" className="flex items-center gap-6 overflow-x-auto">
+        <nav
+          aria-label="Primary sections"
+          className="order-last md:order-none w-full md:w-auto flex items-center gap-6 overflow-x-auto md:overflow-visible"
+        >
           {NAV_ITEMS.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -47,7 +50,7 @@ export function TopBar({ activeTab, onSelectTab, onExportProject }: TopBarProps)
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 right-0 -bottom-[15px] h-0.5 bg-blue-700"
+                    className="absolute left-0 right-0 bottom-0 md:-bottom-[15px] h-0.5 bg-blue-700"
                   />
                 )}
               </button>
@@ -56,7 +59,7 @@ export function TopBar({ activeTab, onSelectTab, onExportProject }: TopBarProps)
         </nav>
 
         {/* Zone 3: Single primary action */}
-        <div className="shrink-0">
+        <div className="shrink-0 py-3 md:py-0">
           <button
             type="button"
             onClick={onExportProject}

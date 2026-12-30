@@ -1,11 +1,11 @@
 import {
-  applyHomography,
   buildCourtHomographies,
   DEFAULT_NORMALIZED_COURT_CORNERS,
   PADEL_COURT_LENGTH_M,
   PADEL_COURT_WIDTH_M,
   type Point2D,
 } from './homography';
+import { projectPoint, recoverCamera, type ProjectionMatrix } from './camera';
 
 export type RallyScenarioId = 'bandeja-glass' | 'lob-corner' | 'fast-drive';
 
@@ -84,7 +84,7 @@ export class PadelRallyVideoSynthesizer {
   private ctx: CanvasRenderingContext2D;
   private width: number;
   private height: number;
-  private homographies: NonNullable<ReturnType<typeof buildCourtHomographies>>;
+  private camera: ProjectionMatrix;
 
   private scenario: RallyScenarioId = 'bandeja-glass';
   private simTime = 0;
@@ -104,7 +104,9 @@ export class PadelRallyVideoSynthesizer {
 
     const h = buildCourtHomographies(DEFAULT_NORMALIZED_COURT_CORNERS, width, height);
     if (!h) throw new Error('Could not initialize default court homography');
-    this.homographies = h;
+    const camera = recoverCamera(h.courtToPixel, width, height);
+    if (!camera) throw new Error('Could not recover default camera');
+    this.camera = camera;
 
     this.setScenario('bandeja-glass');
   }
@@ -143,14 +145,7 @@ export class PadelRallyVideoSynthesizer {
   }
 
   private project3D(xM: number, yM: number, zM: number): Point2D {
-    const base = applyHomography(this.homographies.courtToPixel, { x: xM, y: yM });
-    // Perspective vertical pixel scale increases smoothly closer to camera (higher yM)
-    const depthFactor = 0.56 + (yM / PADEL_COURT_LENGTH_M) * 0.72;
-    const pxPerMeterZ = 34 * depthFactor;
-    return {
-      x: base.x,
-      y: base.y - zM * pxPerMeterZ,
-    };
+    return projectPoint(this.camera, { x: xM, y: yM, z: zM });
   }
 
   public step(dt: number): ImageData {
@@ -515,14 +510,19 @@ export async function recordSampleRallyWebm(
 
   recorder.start(200);
 
-  const fps = 30;
-  const totalFrames = Math.round(durationSec * fps);
-  for (let i = 0; i < totalFrames; i++) {
-    synth.step(1 / fps);
-    if (onProgress && i % 6 === 0) {
-      onProgress(Math.round(((i + 1) / totalFrames) * 100));
+  // The recorder timestamps frames by wall clock, so advance the rally by the time that really
+  // passed; fixed steps would come out as slow motion whenever a frame is late
+  const startedAt = performance.now();
+  let simulated = 0;
+  while (simulated < durationSec - 0.02) {
+    await new Promise((r) => setTimeout(r, 1000 / 30));
+    const elapsed = Math.min(durationSec - 0.01, (performance.now() - startedAt) / 1000);
+    while (elapsed - simulated >= 0.005) {
+      const dt = Math.min(0.05, elapsed - simulated);
+      synth.step(dt);
+      simulated += dt;
     }
-    await new Promise((r) => setTimeout(r, 1000 / fps));
+    onProgress?.(Math.round((simulated / durationSec) * 100));
   }
 
   recorder.stop();

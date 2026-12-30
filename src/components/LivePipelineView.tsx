@@ -13,10 +13,14 @@ import {
   type BallDetection,
   type DetectionMode,
 } from '../cv/ballDetector';
+import { BallFlightEstimator, type FlightState } from '../cv/ballFlight';
+import { projectPoint, recoverCamera } from '../cv/camera';
 import {
   applyHomography,
   buildCourtHomographies,
   DEFAULT_NORMALIZED_COURT_CORNERS,
+  PADEL_COURT_LENGTH_M,
+  PADEL_COURT_WIDTH_M,
   type Point2D,
 } from '../cv/homography';
 import {
@@ -34,10 +38,11 @@ import {
 import {
   buildCourtHeatmapGrid,
   classifyCourtZone,
-  predictTrajectoryAndBounces,
-  type CourtSample,
+  EMPTY_FORECAST,
+  forecastFlight,
   type CourtZonePolygon,
   type PredictedBounce,
+  type TrajectoryForecast,
 } from '../cv/trajectoryPhysics';
 import {
   ShotClassifier,
@@ -49,6 +54,10 @@ import { triggerBlobDownload } from '../utils/zipExport';
 
 const CANVAS_W = 960;
 const CANVAS_H = 540;
+const MAX_LOGGED_EVENTS = 500;
+/** Speeds are only shown (or counted as peak) once their relative error is below these. */
+const SHOWN_SPEED_ERROR = 0.3;
+const PEAK_SPEED_ERROR = 0.2;
 
 interface PipelineTelemetry {
   frameIndex: number;
@@ -136,7 +145,11 @@ export function LivePipelineView() {
   const byteTrackRef = useRef(new ByteTrackBallTracker(0.45, 0.16, 16));
   const shotClassifierRef = useRef(new ShotClassifier());
   const pixelTrailRef = useRef<Point2D[]>([]);
-  const courtHistoryRef = useRef<CourtSample[]>([]);
+  const flightRef = useRef(new BallFlightEstimator());
+  const courtTrailRef = useRef<Point2D[]>([]);
+  const shownSpeedKmhRef = useRef(0);
+  const mediaTimeRef = useRef<number | null>(null);
+  const lastSimTimeRef = useRef(-1);
   const lastBounceTraceRef = useRef<{
     expiresAtMs: number;
     bouncePx: Point2D;
@@ -150,16 +163,15 @@ export function LivePipelineView() {
     detections: BallDetection[];
     state: TrackedBallState | null;
     ballCourtPos: Point2D | null;
-    forecast: ReturnType<typeof predictTrajectoryAndBounces>;
+    forecast: TrajectoryForecast;
     liveShot: LiveShotEstimate | null;
+    speedKmh: number;
   } | null>(null);
   const peakSpeedRef = useRef(0);
   const speedSumRef = useRef(0);
   const speedCountRef = useRef(0);
   const frameCounterRef = useRef(0);
-  const lastBounceTimeRef = useRef(-10);
   const bounceIdRef = useRef(1);
-  const prevVySignRef = useRef<number>(0);
   const maeSumRef = useRef(0);
   const maeCountRef = useRef(0);
 
@@ -209,8 +221,10 @@ export function LivePipelineView() {
     kalmanRef.current.reset();
     byteTrackRef.current.reset();
     shotClassifierRef.current.reset();
+    shownSpeedKmhRef.current = 0;
     pixelTrailRef.current = [];
-    courtHistoryRef.current = [];
+    courtTrailRef.current = [];
+    flightRef.current.reset();
     lastBounceTraceRef.current = null;
     lastVideoTimeRef.current = -1;
     cachedCvRef.current = null;
@@ -218,8 +232,6 @@ export function LivePipelineView() {
     speedSumRef.current = 0;
     speedCountRef.current = 0;
     frameCounterRef.current = 0;
-    lastBounceTimeRef.current = -10;
-    prevVySignRef.current = 0;
     maeSumRef.current = 0;
     maeCountRef.current = 0;
     setTrailCourt([]);
@@ -330,17 +342,18 @@ export function LivePipelineView() {
         const buf = videoBufferCanvasRef.current;
         if (!vid || !buf || vid.readyState < 2) return;
 
-        const currVidTime = vid.currentTime;
+        // Prefer the exact timestamp of the frame on screen; currentTime runs on between frames
+        const currVidTime = mediaTimeRef.current ?? vid.currentTime;
         // Detect video loop or backward scrub -> cleanly reset trails & EMA background
         if (lastVideoTimeRef.current >= 0 && currVidTime < lastVideoTimeRef.current - 0.12) {
           detectorRef.current.reset();
           kalmanRef.current.reset();
           byteTrackRef.current.reset();
           pixelTrailRef.current = [];
-          courtHistoryRef.current = [];
+          courtTrailRef.current = [];
+          flightRef.current.reset();
+          shotClassifierRef.current.reset();
           lastBounceTraceRef.current = null;
-          prevVySignRef.current = 0;
-          lastBounceTimeRef.current = -10;
           cachedCvRef.current = null;
         }
 
@@ -388,7 +401,9 @@ export function LivePipelineView() {
       let detections: BallDetection[] = [];
       let state: TrackedBallState | null = null;
       let ballCourtPos: Point2D | null = null;
-      let forecast = predictTrajectoryAndBounces([], null, null);
+      const camera = homos && recoverCamera(homos.courtToPixel, CANVAS_W, CANVAS_H);
+      let forecast = EMPTY_FORECAST;
+      let speedKmh = shownSpeedKmhRef.current;
       let liveShot: LiveShotEstimate | null = shotClassifierRef.current.getCurrentEstimate();
 
       if (shouldRunCv) {
@@ -412,110 +427,79 @@ export function LivePipelineView() {
           maeCountRef.current += 1;
         }
 
-        if (state && homos) {
-          ballCourtPos = applyHomography(homos.pixelToCourt, { x: state.cx, y: state.cy });
-          const sampleTime = cfg.sourceMode === 'uploaded' ? simTimeSec : now / 1000;
+        if (state) {
+          pixelTrailRef.current.push({ x: state.cx, y: state.cy });
+          if (pixelTrailRef.current.length > 26) pixelTrailRef.current.shift();
+        }
 
-          if (cfg.isPlaying || cfg.sourceMode === 'uploaded') {
-            pixelTrailRef.current.push({ x: state.cx, y: state.cy });
-            if (pixelTrailRef.current.length > 26) pixelTrailRef.current.shift();
-
-            courtHistoryRef.current.push({
-              t: sampleTime,
-              px: state.cx,
-              py: state.cy,
-              courtX: ballCourtPos.x,
-              courtY: ballCourtPos.y,
-              estZ: 0.5,
-            });
-            if (courtHistoryRef.current.length > 16) courtHistoryRef.current.shift();
+        if (homos && camera && (cfg.isPlaying || cfg.sourceMode === 'uploaded')) {
+          const flight = flightRef.current;
+          flight.setCamera(camera);
+          // The demo rally loops: start over instead of linking the last ball to the first
+          if (simTimeSec < lastSimTimeRef.current) {
+            flight.reset();
+            shotClassifierRef.current.reset();
           }
+          lastSimTimeRef.current = simTimeSec;
 
-          forecast = predictTrajectoryAndBounces(
-            courtHistoryRef.current,
-            homos.pixelToCourt,
-            homos.courtToPixel
-          );
+          // Detections index pixels, the camera model measures from the pixel's corner
+          const m = state?.measurement;
+          const impacts = flight.step(simTimeSec, m ? { x: m.x + 0.5, y: m.y + 0.5 } : null);
+          const ball: FlightState | null = state ? flight.getState(simTimeSec) : null;
 
-          if (forecast.speedKmh > 6 && forecast.speedKmh < 165) {
-            if (cfg.isPlaying) {
-              speedSumRef.current += forecast.speedKmh;
+          if (ball) {
+            ballCourtPos = { x: ball.position.x, y: ball.position.y };
+            courtTrailRef.current.push(ballCourtPos);
+            if (courtTrailRef.current.length > 26) courtTrailRef.current.shift();
+
+            const speedError = ball.speedSigmaMps / Math.max(ball.speedMps, 3);
+            if (speedError < SHOWN_SPEED_ERROR) {
+              forecast = forecastFlight(ball, camera, homos.courtToPixel);
+              speedKmh = ball.speedMps * 3.6;
+              shownSpeedKmhRef.current = speedKmh;
+              speedSumRef.current += speedKmh;
               speedCountRef.current += 1;
             }
-            if (forecast.speedKmh > peakSpeedRef.current) {
-              peakSpeedRef.current = forecast.speedKmh;
+            if (speedError < PEAK_SPEED_ERROR) {
+              peakSpeedRef.current = Math.max(peakSpeedRef.current, ball.speedMps * 3.6);
             }
           }
 
-          // Detect bounce inflection event (vertical pixel velocity flips from downward +vy to upward -vy)
-          const currSign = state.vy > 40 ? 1 : state.vy < -40 ? -1 : 0;
-          if (
-            (cfg.isPlaying || cfg.sourceMode === 'uploaded') &&
-            prevVySignRef.current === 1 &&
-            currSign === -1 &&
-            sampleTime - lastBounceTimeRef.current > 0.42
-          ) {
-            lastBounceTimeRef.current = sampleTime;
-            const clampedX = Math.max(0, Math.min(10, ballCourtPos.x));
-            const clampedY = Math.max(0, Math.min(20, ballCourtPos.y));
-            let surface: LoggedBounceEvent['surface'] = 'ground';
-            if (clampedY <= 0.45 || clampedY >= 19.55) surface = 'back-glass';
-            else if ((clampedY <= 4 || clampedY >= 16) && (clampedX <= 0.45 || clampedX >= 9.55)) {
-              surface = 'side-glass';
-            }
-            const zoneInfo = classifyCourtZone(ballCourtPos.x, ballCourtPos.y);
-            shotClassifierRef.current.notifyBounce(surface, sampleTime);
-
+          for (const impact of impacts) {
+            if (impact.kind === 'racket') continue;
+            const zoneInfo = classifyCourtZone(impact.position.x, impact.position.y);
+            const v = impact.velocityIn ?? impact.velocityOut;
+            const bouncePx = projectPoint(camera, impact.position);
             lastBounceTraceRef.current = {
               expiresAtMs: now + 2200,
-              bouncePx: { x: state.cx, y: state.cy },
-              surface,
+              bouncePx,
+              surface: impact.kind,
               areaLabel: zoneInfo.label,
-              postArcPx: [{ x: state.cx, y: state.cy }],
+              postArcPx: [bouncePx],
             };
-
             const ev: LoggedBounceEvent = {
               id: bounceIdRef.current++,
-              timeSec: simTimeSec,
-              surface,
-              courtX: clampedX,
-              courtY: clampedY,
-              speedKmh: forecast.speedKmh,
+              timeSec: impact.timeSec,
+              surface: impact.kind,
+              courtX: Math.max(0, Math.min(PADEL_COURT_WIDTH_M, impact.position.x)),
+              courtY: Math.max(0, Math.min(PADEL_COURT_LENGTH_M, impact.position.y)),
+              speedKmh: Math.hypot(v.x, v.y, v.z) * 3.6,
               courtAreaLabel: zoneInfo.label,
             };
-            setBounceLog((prev) => [ev, ...prev].slice(0, 20));
+            setBounceLog((prev) => [ev, ...prev].slice(0, MAX_LOGGED_EVENTS));
           }
-          if (
-            cfg.isPlaying &&
-            lastBounceTraceRef.current &&
-            now < lastBounceTraceRef.current.expiresAtMs &&
-            lastBounceTraceRef.current.postArcPx.length < 36
-          ) {
-            lastBounceTraceRef.current.postArcPx.push({ x: state.cx, y: state.cy });
+          const trace = lastBounceTraceRef.current;
+          if (state && trace && now < trace.expiresAtMs && trace.postArcPx.length < 36) {
+            trace.postArcPx.push({ x: state.cx, y: state.cy });
           }
-          if (currSign !== 0) prevVySignRef.current = currSign;
 
-          // Real-time Shot Classification step
-          if (cfg.isPlaying || cfg.sourceMode === 'uploaded') {
-            const emittedShot = shotClassifierRef.current.step({
-              timeSec: sampleTime,
-              courtPos: ballCourtPos,
-              vxCourt: forecast.velocityCourtMps.vx,
-              vyCourt: forecast.velocityCourtMps.vy,
-              speedKmh: forecast.speedKmh,
-              netClearanceM: forecast.netClearanceM,
-              peakArcHeightM: forecast.peakArcHeightM,
-              targetCourtPos: forecast.predictedBounce
-                ? { x: forecast.predictedBounce.courtX, y: forecast.predictedBounce.courtY }
-                : null,
-            });
-            if (emittedShot) {
-              // The classifier runs on a monotonic clock; log shots on the same clock as bounces
-              const loggedShot = { ...emittedShot, timeSec: simTimeSec };
-              setShotLog((prev) => [loggedShot, ...prev].slice(0, 20));
-            }
-            liveShot = shotClassifierRef.current.getCurrentEstimate();
+          const shots = shotClassifierRef.current.step(simTimeSec, impacts, ball);
+          if (shots.length > 0) {
+            // Logged shots are measured over their whole flight, so they also count for the peak
+            peakSpeedRef.current = Math.max(peakSpeedRef.current, ...shots.map((q) => q.speedKmh));
+            setShotLog((prev) => [...shots.reverse(), ...prev].slice(0, MAX_LOGGED_EVENTS));
           }
+          liveShot = shotClassifierRef.current.getCurrentEstimate();
         }
 
         cachedCvRef.current = {
@@ -525,6 +509,7 @@ export function LivePipelineView() {
           ballCourtPos,
           forecast,
           liveShot,
+          speedKmh,
         };
       } else if (cachedCvRef.current) {
         detections = cachedCvRef.current.detections;
@@ -532,6 +517,7 @@ export function LivePipelineView() {
         ballCourtPos = cachedCvRef.current.ballCourtPos;
         forecast = cachedCvRef.current.forecast;
         liveShot = cachedCvRef.current.liveShot;
+        speedKmh = cachedCvRef.current.speedKmh;
       }
 
       // Draw optional Homography Court Calibration Grid
@@ -755,7 +741,7 @@ export function LivePipelineView() {
 
       // Overlay: Speed & Tracker HUD on Video Corner
       if (cfg.showSpeedHud) {
-        const hudText = `Speed ${forecast.speedKmh.toFixed(1)} km/h · ${
+        const hudText = `Speed ${speedKmh.toFixed(1)} km/h · ${
           cfg.trackerMode === 'kalman' ? 'Kalman' : 'ByteTrack'
         }`;
         dCtx.save();
@@ -812,7 +798,7 @@ export function LivePipelineView() {
         setTelemetry({
           frameIndex: frameCounterRef.current,
           fps: measuredFps,
-          speedKmh: forecast.speedKmh,
+          speedKmh,
           peakSpeedKmh: peakSpeedRef.current,
           avgSpeedKmh,
           detectionsCount: detections.length,
@@ -822,13 +808,11 @@ export function LivePipelineView() {
           trackerErrorPx: errPx,
           maePx,
           liveShot,
-          netClearanceM: forecast.netClearanceM,
+          netClearanceM: liveShot?.netClearanceM ?? null,
         });
 
         if (homos) {
-          setTrailCourt(
-            pixelTrailRef.current.map((p) => applyHomography(homos.pixelToCourt, p))
-          );
+          setTrailCourt([...courtTrailRef.current]);
           setPreBounceCourt(forecast.preBounceCourt);
           setPostBounceCourt(forecast.postBounceCourt);
           setSecondaryWallBounce(forecast.secondaryWallBounce);
@@ -840,6 +824,20 @@ export function LivePipelineView() {
     rafId = requestAnimationFrame(processFrame);
     return () => cancelAnimationFrame(rafId);
   }, []);
+
+  // Track the exact media time of each video frame as it is presented
+  useEffect(() => {
+    const vid = videoElemRef.current;
+    mediaTimeRef.current = null;
+    if (!vid || !('requestVideoFrameCallback' in vid)) return;
+    let handle = 0;
+    const onFrame: VideoFrameRequestCallback = (_now, meta) => {
+      mediaTimeRef.current = meta.mediaTime;
+      handle = vid.requestVideoFrameCallback(onFrame);
+    };
+    handle = vid.requestVideoFrameCallback(onFrame);
+    return () => vid.cancelVideoFrameCallback(handle);
+  }, [uploadedUrl]);
 
   // Control uploaded video element playback & rate in sync with controls
   useEffect(() => {
@@ -874,7 +872,8 @@ export function LivePipelineView() {
       kalmanRef.current.seed(px, py);
       byteTrackRef.current.seed(px, py);
       pixelTrailRef.current = [{ x: px, y: py }];
-      courtHistoryRef.current = [];
+      courtTrailRef.current = [];
+      flightRef.current.reset();
       return;
     }
     let closestIdx = -1;
@@ -1001,8 +1000,8 @@ export function LivePipelineView() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+          <div className="inline-flex items-center max-w-full overflow-x-auto p-1 bg-slate-100 rounded-lg border border-slate-200">
             {RALLY_SCENARIOS.map((sc) => {
               const active = sourceMode === 'synthetic' && scenario === sc.id;
               return (
@@ -1087,7 +1086,8 @@ export function LivePipelineView() {
                           cachedCvRef.current = null;
                           detectorRef.current.reset();
                           pixelTrailRef.current = [];
-                          courtHistoryRef.current = [];
+                          courtTrailRef.current = [];
+                          flightRef.current.reset();
                         }}
                         className="w-full accent-blue-700 cursor-pointer"
                       />

@@ -44,6 +44,7 @@ export function FrameExtractorView() {
   const [progress, setProgress] = useState(0);
   const [frames, setFrames] = useState<ExtractedFrame[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [extractError, setExtractError] = useState<string | null>(null);
   const [sourceLabel, setSourceLabel] = useState<string>('No video loaded');
 
   const drawStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -56,6 +57,7 @@ export function FrameExtractorView() {
   const generateSampleFrames = async () => {
     setExtracting(true);
     setProgress(0);
+    setExtractError(null);
     setSourceLabel('Sample Rally (Bandeja & Back Glass)');
 
     const w = 640;
@@ -106,10 +108,14 @@ export function FrameExtractorView() {
 
   const handleVideoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // lets the same file be picked again
     if (!file) return;
 
     setExtracting(true);
     setProgress(0);
+    setExtractError(null);
+    setFrames([]);
+    setSelectedIdx(0);
     setSourceLabel(file.name);
 
     const url = URL.createObjectURL(file);
@@ -121,14 +127,14 @@ export function FrameExtractorView() {
     await new Promise<void>((resolve, reject) => {
       video.onloadedmetadata = () => resolve();
       video.onerror = () => reject(new Error('Unable to decode video file'));
-    }).catch(() => {
-      URL.revokeObjectURL(url);
-      setExtracting(false);
-    });
+    }).catch(() => {}); // reported below: a failed video has no duration
 
     if (!video.duration || Number.isNaN(video.duration)) {
       URL.revokeObjectURL(url);
       setExtracting(false);
+      setExtractError(
+        `Could not read ${file.name}. Try an H.264 MP4 or WebM file.`
+      );
       return;
     }
 
@@ -345,6 +351,12 @@ export function FrameExtractorView() {
           Export YOLOv8 Dataset (.zip)
         </button>
       </div>
+
+      {extractError && (
+        <p role="alert" className="text-sm font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-4">
+          {extractError}
+        </p>
+      )}
 
       {extracting && (
         <div className="bg-white border border-slate-200 rounded-xl p-4">

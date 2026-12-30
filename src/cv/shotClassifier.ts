@@ -1,5 +1,7 @@
-import { classifyCourtZone, type BounceSurface } from './trajectoryPhysics';
-import type { Point2D } from './homography';
+import { flyFor, type FlightState, type Impact } from './ballFlight';
+import type { Vec3 } from './camera';
+import { PADEL_COURT_LENGTH_M } from './homography';
+import { classifyCourtZone } from './trajectoryPhysics';
 
 export type ShotType =
   | 'Smash'
@@ -31,235 +33,160 @@ export interface LiveShotEstimate {
   confidence: number;
 }
 
-interface StrokeAccumulator {
-  startTime: number;
-  startCourt: Point2D;
-  prevVy: number;
-  maxSpeedKmh: number;
-  maxHeightM: number;
-  netClearanceM: number | null;
-  crossedNet: boolean;
-  postGlassWindowUntil: number;
-  sampleCount: number;
+const NET_Y = PADEL_COURT_LENGTH_M / 2;
+const NET_HEIGHT_M = 0.88;
+/** A shot is logged when the ball next hits something, or after this long at the latest. */
+const LOG_AFTER_SEC = 1.5;
+
+interface Stroke {
+  contactTime: number;
+  contact: Vec3;
+  launch: Vec3;
+  afterGlass: boolean;
+  afterBounce: boolean;
+  logged: boolean;
 }
 
 /**
- * Classifies padel strokes in real time from calibrated court-space kinematics,
- * net-crossing elevation, flight duration, and preceding glass-wall contacts.
+ * Classifies padel strokes from the reconstructed 3D flight: a stroke starts at a racket
+ * impact and is judged by contact height, launch angle and speed, and what the ball
+ * touched on its way to the player.
  */
 export class ShotClassifier {
-  private acc: StrokeAccumulator | null = null;
-  private lastShotTime = -10;
+  private stroke: Stroke | null = null;
+  private bounced = false;
+  private touchedGlass = false;
   private nextId = 1;
-  private lastGlassTime = -10;
   private currentEstimate: LiveShotEstimate | null = null;
 
   public reset(): void {
-    this.acc = null;
-    this.lastShotTime = -10;
-    this.lastGlassTime = -10;
+    this.stroke = null;
+    this.bounced = false;
+    this.touchedGlass = false;
     this.currentEstimate = null;
-  }
-
-  public notifyBounce(surface: BounceSurface, timeSec: number): void {
-    if (surface === 'back-glass' || surface === 'side-glass') {
-      this.lastGlassTime = timeSec;
-      if (this.acc) {
-        this.acc.postGlassWindowUntil = timeSec + 0.95;
-      }
-    }
   }
 
   public getCurrentEstimate(): LiveShotEstimate | null {
     return this.currentEstimate;
   }
 
-  public step(params: {
-    timeSec: number;
-    courtPos: Point2D;
-    vxCourt: number;
-    vyCourt: number;
-    speedKmh: number;
-    netClearanceM: number | null;
-    peakArcHeightM: number;
-    targetCourtPos: Point2D | null;
-  }): ClassifiedShotEvent | null {
-    const {
-      timeSec,
-      courtPos,
-      vyCourt,
-      speedKmh,
-      netClearanceM,
-      peakArcHeightM,
-      targetCourtPos,
-    } = params;
-
-    if (speedKmh < 8 || Math.abs(vyCourt) < 1.2) {
-      return null;
-    }
-
-    const currDirSign = vyCourt > 0 ? 1 : -1;
-
-    if (!this.acc) {
-      this.acc = {
-        startTime: timeSec,
-        startCourt: { ...courtPos },
-        prevVy: vyCourt,
-        maxSpeedKmh: speedKmh,
-        maxHeightM: peakArcHeightM,
-        netClearanceM,
-        crossedNet: false,
-        postGlassWindowUntil: timeSec <= this.lastGlassTime + 0.95 ? this.lastGlassTime + 0.95 : -1,
-        sampleCount: 1,
-      };
-      return null;
-    }
-
-    const prevDirSign = this.acc.prevVy > 0 ? 1 : -1;
-    let emittedShot: ClassifiedShotEvent | null = null;
-
-    // Detect racket stroke reversal (ball switches direction toward opponent court)
-    if (
-      currDirSign !== prevDirSign &&
-      this.acc.sampleCount >= 4 &&
-      timeSec - this.lastShotTime > 0.45
-    ) {
-      emittedShot = this.finalizeStroke(this.acc, timeSec, courtPos, targetCourtPos);
-      this.lastShotTime = timeSec;
-      this.acc = {
-        startTime: timeSec,
-        startCourt: { ...courtPos },
-        prevVy: vyCourt,
-        maxSpeedKmh: speedKmh,
-        maxHeightM: peakArcHeightM,
-        netClearanceM,
-        crossedNet: false,
-        postGlassWindowUntil: timeSec <= this.lastGlassTime + 0.95 ? this.lastGlassTime + 0.95 : -1,
-        sampleCount: 1,
-      };
-    } else {
-      this.acc.prevVy = vyCourt;
-      this.acc.maxSpeedKmh = Math.max(this.acc.maxSpeedKmh, speedKmh);
-      this.acc.maxHeightM = Math.max(this.acc.maxHeightM, peakArcHeightM);
-      if (netClearanceM !== null) {
-        this.acc.netClearanceM = netClearanceM;
-      }
-      if (
-        (this.acc.startCourt.y < 10 && courtPos.y >= 10) ||
-        (this.acc.startCourt.y > 10 && courtPos.y <= 10)
-      ) {
-        this.acc.crossedNet = true;
-      }
-      this.acc.sampleCount += 1;
-    }
-
-    // Update live estimate for HUD while shot is in flight
-    const liveClass = this.classifyFeatures({
-      speedKmh: Math.max(speedKmh, this.acc.maxSpeedKmh * 0.92),
-      peakHeightM: Math.max(peakArcHeightM, this.acc.maxHeightM),
-      netClearanceM: this.acc.netClearanceM ?? netClearanceM,
-      originY: this.acc.startCourt.y,
-      targetY: targetCourtPos?.y ?? courtPos.y,
-      durationSec: Math.max(0.2, timeSec - this.acc.startTime),
-      afterGlass: timeSec <= this.acc.postGlassWindowUntil,
-    });
-
-    this.currentEstimate = {
-      shotType: liveClass.shotType,
-      speedKmh,
-      netClearanceM: this.acc.netClearanceM ?? netClearanceM,
-      direction: vyCourt > 0 ? 'Far -> Near' : 'Near -> Far',
-      confidence: liveClass.confidence,
+  /** Feeds the impacts decided this frame plus the current ball state; returns finished shots. */
+  public step(timeSec: number, impacts: Impact[], state: FlightState | null): ClassifiedShotEvent[] {
+    const shots: ClassifiedShotEvent[] = [];
+    const log = () => {
+      if (!this.stroke || this.stroke.logged) return;
+      this.stroke.logged = true;
+      shots.push(this.describe(this.stroke));
     };
 
-    return emittedShot;
+    for (const impact of impacts) {
+      if (this.stroke && !this.stroke.logged && impact.velocityIn) {
+        // Knowing where the flight ended pins down how it began better than any earlier frame
+        this.refine(impact.position, impact.velocityIn, impact.timeSec);
+      }
+      log();
+      if (impact.kind === 'racket') {
+        this.stroke = {
+          contactTime: impact.timeSec,
+          contact: impact.position,
+          launch: impact.velocityOut,
+          afterGlass: this.touchedGlass,
+          afterBounce: this.bounced,
+          logged: false,
+        };
+        this.bounced = false;
+        this.touchedGlass = false;
+      } else if (impact.kind === 'ground') {
+        this.bounced = true;
+      } else {
+        this.touchedGlass = true;
+      }
+    }
+
+    // Until the ball touches something, every frame sharpens the estimate of how it was struck
+    const sameFlight = state && this.stroke && state.flyingSinceSec <= this.stroke.contactTime + 0.01;
+    if (this.stroke && !this.stroke.logged && impacts.length === 0 && state && sameFlight) {
+      this.refine(state.position, state.velocity, timeSec);
+      if (timeSec - this.stroke.contactTime >= LOG_AFTER_SEC) log();
+    }
+
+    if (this.stroke) {
+      const { shotType, speedKmh, netClearanceM, direction, confidence } = this.describe(this.stroke, false);
+      this.currentEstimate = { shotType, speedKmh, netClearanceM, direction, confidence };
+    }
+    return shots;
   }
 
-  private finalizeStroke(
-    acc: StrokeAccumulator,
-    endTime: number,
-    endCourt: Point2D,
-    targetCourtPos: Point2D | null
-  ): ClassifiedShotEvent {
-    const durationSec = Math.max(0.18, endTime - acc.startTime);
-    const targetPt = targetCourtPos ?? endCourt;
-    const result = this.classifyFeatures({
-      speedKmh: acc.maxSpeedKmh,
-      peakHeightM: acc.maxHeightM,
-      netClearanceM: acc.netClearanceM,
-      originY: acc.startCourt.y,
-      targetY: targetPt.y,
-      durationSec,
-      afterGlass: acc.startTime <= acc.postGlassWindowUntil,
-    });
+  private refine(position: Vec3, velocity: Vec3, timeSec: number): void {
+    if (!this.stroke) return;
+    const atContact = flyFor(position, velocity, this.stroke.contactTime - timeSec);
+    this.stroke.contact = atContact.position;
+    this.stroke.launch = atContact.velocity;
+  }
 
-    const originZone = classifyCourtZone(acc.startCourt.x, acc.startCourt.y);
-    const targetZone = classifyCourtZone(targetPt.x, targetPt.y);
+  private describe(s: Stroke, assignId = true): ClassifiedShotEvent {
+    const { contact, launch } = s;
+    const speedKmh = Math.hypot(launch.x, launch.y, launch.z) * 3.6;
+    const launchDeg = (Math.atan2(launch.z, Math.hypot(launch.x, launch.y)) * 180) / Math.PI;
+
+    let peakHeightM = contact.z;
+    let netClearanceM: number | null = null;
+    let landing = { position: contact, velocity: launch };
+    for (let i = 0; i < 180 && landing.position.z > 0; i++) {
+      const next = flyFor(landing.position, landing.velocity, 1 / 60);
+      const [y0, y1] = [landing.position.y, next.position.y];
+      if ((y0 - NET_Y) * (y1 - NET_Y) <= 0 && y0 !== y1 && netClearanceM === null) {
+        const k = (NET_Y - y0) / (y1 - y0);
+        netClearanceM = landing.position.z + (next.position.z - landing.position.z) * k - NET_HEIGHT_M;
+      }
+      peakHeightM = Math.max(peakHeightM, next.position.z);
+      landing = next;
+    }
+
+    const { shotType, confidence } = classifyStroke({
+      speedKmh,
+      launchDeg,
+      contactHeightM: contact.z,
+      peakHeightM,
+      distanceFromNetM: Math.abs(contact.y - NET_Y),
+      landingFromNetM: Math.abs(landing.position.y - NET_Y),
+      afterGlass: s.afterGlass,
+      afterBounce: s.afterBounce,
+    });
 
     return {
-      id: this.nextId++,
-      timeSec: endTime,
-      shotType: result.shotType,
-      speedKmh: acc.maxSpeedKmh,
-      peakHeightM: acc.maxHeightM,
-      netClearanceM: acc.netClearanceM,
-      direction: acc.prevVy > 0 ? 'Far -> Near' : 'Near -> Far',
-      originArea: originZone.label,
-      targetArea: targetZone.label,
-      confidence: result.confidence,
+      id: assignId ? this.nextId++ : 0,
+      timeSec: s.contactTime,
+      shotType,
+      speedKmh,
+      peakHeightM,
+      netClearanceM,
+      direction: launch.y > 0 ? 'Far -> Near' : 'Near -> Far',
+      originArea: classifyCourtZone(contact.x, contact.y).label,
+      targetArea: classifyCourtZone(landing.position.x, landing.position.y).label,
+      confidence,
     };
   }
+}
 
-  private classifyFeatures(f: {
-    speedKmh: number;
-    peakHeightM: number;
-    netClearanceM: number | null;
-    originY: number;
-    targetY: number;
-    durationSec: number;
-    afterGlass: boolean;
-  }): { shotType: ShotType; confidence: number } {
-    const distFromNetOrigin = Math.abs(f.originY - 10);
-    const distFromNetTarget = Math.abs(f.targetY - 10);
-    const netClear = f.netClearanceM ?? Math.max(0.2, f.peakHeightM - 0.88);
+function classifyStroke(f: {
+  speedKmh: number;
+  launchDeg: number;
+  contactHeightM: number;
+  peakHeightM: number;
+  distanceFromNetM: number;
+  landingFromNetM: number;
+  afterGlass: boolean;
+  afterBounce: boolean;
+}): { shotType: ShotType; confidence: number } {
+  const overhead = f.contactHeightM >= 1.85;
 
-    // 1. Smash / Remate: explosive speed + downward attack
-    if (f.speedKmh >= 84) {
-      return { shotType: 'Smash', confidence: 0.91 };
-    }
-
-    // 2. Bajada: fast counter-attack shortly after glass wall rebound
-    if (f.afterGlass && f.speedKmh >= 58) {
-      return { shotType: 'Bajada', confidence: 0.86 };
-    }
-
-    // 3. Lob: high net clearance + deep target zone + moderate speed
-    if ((netClear >= 1.45 || f.peakHeightM >= 2.5) && f.speedKmh <= 66 && distFromNetTarget >= 5.0) {
-      return { shotType: 'Lob', confidence: 0.88 };
-    }
-
-    // 4. Bandeja: controlled overhead from mid/transition court landing deep
-    if (
-      distFromNetOrigin >= 2.5 &&
-      distFromNetOrigin <= 7.0 &&
-      f.speedKmh >= 48 &&
-      f.speedKmh < 84 &&
-      f.peakHeightM >= 1.55
-    ) {
-      return { shotType: 'Bandeja', confidence: 0.84 };
-    }
-
-    // 5. Volley: struck near the net with flat trajectory
-    if (distFromNetOrigin <= 4.5 && netClear <= 1.15 && f.speedKmh >= 44) {
-      return { shotType: 'Volley', confidence: 0.85 };
-    }
-
-    // 6. Chiquita: soft low-arc touch dropping into opponent service box
-    if (f.speedKmh < 44 && distFromNetTarget <= 5.5 && netClear <= 0.85) {
-      return { shotType: 'Chiquita', confidence: 0.79 };
-    }
-
-    // 7. Default baseline rally Drive
-    return { shotType: 'Drive', confidence: 0.78 };
-  }
+  // Struck above the head: hard and flat or downward is a smash, controlled is a bandeja
+  if (overhead && f.speedKmh >= 65 && f.launchDeg <= 5) return { shotType: 'Smash', confidence: 0.9 };
+  if (f.launchDeg >= 22 && f.peakHeightM >= 2.7) return { shotType: 'Lob', confidence: 0.88 };
+  if (overhead) return { shotType: 'Bandeja', confidence: 0.82 };
+  if (f.afterGlass && f.speedKmh >= 45) return { shotType: 'Bajada', confidence: 0.82 };
+  if (!f.afterBounce && f.distanceFromNetM <= 6) return { shotType: 'Volley', confidence: 0.85 };
+  if (f.speedKmh < 45 && f.landingFromNetM <= 6) return { shotType: 'Chiquita', confidence: 0.76 };
+  return { shotType: 'Drive', confidence: 0.78 };
 }
