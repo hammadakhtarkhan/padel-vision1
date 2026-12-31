@@ -3,7 +3,6 @@ import { Film, Upload } from 'lucide-react';
 import {
   PixelBallDetector,
   type BallDetection,
-  type DetectionMode,
 } from '../cv/ballDetector';
 import { BallFlightEstimator, type FlightState } from '../cv/ballFlight';
 import { FrameTiming } from '../cv/frameTiming';
@@ -40,8 +39,10 @@ import {
   type LiveShotEstimate,
 } from '../cv/shotClassifier';
 import { CourtMinimap, type LoggedBounceEvent } from './CourtMinimap';
+import { analyseVideo, frameAt, type VideoAnalysis } from '../ai/analyseVideo';
 import { analyticsJson, eventsCsv } from '../utils/analyticsExport';
 import { triggerBlobDownload } from '../utils/zipExport';
+import type { AnalysisState } from './pipeline/AiAnalysis';
 import { drawOverlays } from './pipeline/drawOverlays';
 import { EventLog } from './pipeline/EventLog';
 import { OverlayToggles } from './pipeline/OverlayToggles';
@@ -51,6 +52,7 @@ import {
   CANVAS_H,
   CANVAS_W,
   DEFAULT_OVERLAYS,
+  type BallSource,
   type BounceTrace,
   type CourtCorners,
   type OverlaySettings,
@@ -62,6 +64,21 @@ const MAX_LOGGED_EVENTS = 500;
 /** Speeds are only shown (or counted as peak) once their relative error is below these. */
 const SHOWN_SPEED_ERROR = 0.3;
 const PEAK_SPEED_ERROR = 0.2;
+
+/** Model detections for a playback time, converted to the letterboxed processing canvas. */
+function analysedDetections(analysis: VideoAnalysis, time: number, minConf: number): BallDetection[] {
+  const { width, height } = analysis;
+  const scale = Math.min(CANVAS_W / width, CANVAS_H / height);
+  const dx = (CANVAS_W - width * scale) / 2;
+  const dy = (CANVAS_H - height * scale) / 2;
+  return (frameAt(analysis, time)?.boxes ?? [])
+    .filter((b) => b.conf >= minConf)
+    .map((b) => {
+      const [x, y, w, h] = [b.x * scale + dx, b.y * scale + dy, b.w * scale, b.h * scale];
+      // Half a pixel less, because detections index pixels while boxes measure from their edge
+      return { x, y, w, h, cx: x + w / 2 - 0.5, cy: y + h / 2 - 0.5, conf: b.conf, area: w * h };
+    });
+}
 
 interface LivePipelineViewProps {
   /** False while another tab is shown; processing pauses but nothing is lost. */
@@ -79,7 +96,8 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
   const [scenario, setScenario] = useState<RallyScenarioId>('bandeja-glass');
   const [isPlaying, setIsPlaying] = useState(true);
   const [trackerMode, setTrackerMode] = useState<TrackerMode>('kalman');
-  const [detectionMode, setDetectionMode] = useState<DetectionMode>('hybrid');
+  const [detectionMode, setDetectionMode] = useState<BallSource>('hybrid');
+  const [analysisState, setAnalysisState] = useState<AnalysisState>({ status: 'idle' });
   const [confThreshold, setConfThreshold] = useState(0.25);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoTime, setVideoTime] = useState(0);
@@ -133,6 +151,8 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
   const shownSpeedKmhRef = useRef(0);
   const mediaTimeRef = useRef<number | null>(null);
   const frameTimingRef = useRef(new FrameTiming());
+  const analysisRef = useRef<VideoAnalysis | null>(null);
+  const analysisAbortRef = useRef<AbortController | null>(null);
   const lastSimTimeRef = useRef(-1);
   /** Total length of the demo rallies already played, so that logged times keep increasing. */
   const demoElapsedRef = useRef(0);
@@ -238,7 +258,13 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
 
   useEffect(() => {
     if (!uploadedUrl) return;
-    return () => URL.revokeObjectURL(uploadedUrl);
+    return () => {
+      analysisAbortRef.current?.abort();
+      analysisRef.current = null;
+      setAnalysisState({ status: 'idle' });
+      setDetectionMode((mode) => (mode === 'ai' ? 'hybrid' : mode));
+      URL.revokeObjectURL(uploadedUrl);
+    };
   }, [uploadedUrl]);
 
   // Handle scenario switching
@@ -388,12 +414,16 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
         const roiHint = predPos ? { cx: predPos.cx, cy: predPos.cy, radius: 145 } : null;
         const velHint = predPos ? { vx: predPos.vx, vy: predPos.vy } : null;
 
-        detections = detectorRef.current.detect(frameImageData, {
-          confThreshold: cfg.confThreshold,
-          mode: cfg.detectionMode,
-          roiHint,
-          velHint,
-        });
+        const analysis = cfg.sourceMode === 'uploaded' ? analysisRef.current : null;
+        detections =
+          cfg.detectionMode === 'ai' && analysis
+            ? analysedDetections(analysis, lastVideoTimeRef.current, cfg.confThreshold)
+            : detectorRef.current.detect(frameImageData, {
+                confThreshold: cfg.confThreshold,
+                mode: cfg.detectionMode === 'motion' ? 'motion' : 'hybrid',
+                roiHint,
+                velHint,
+              });
         state = activeTracker.step(detections, cvDt);
 
         if (state && groundTruthPx && cfg.isPlaying) {
@@ -685,6 +715,51 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
     setIsPlaying((p) => !p);
   };
 
+  const handleDetectionMode = (mode: BallSource) => {
+    setDetectionMode(mode);
+    // Results of different detectors must not be mixed
+    if (mode !== detectionMode) handleReset();
+  };
+
+  const handleAnalyse = async () => {
+    if (!uploadedUrl) return;
+    analysisAbortRef.current?.abort();
+    const abort = new AbortController();
+    analysisAbortRef.current = abort;
+    setIsPlaying(false);
+    try {
+      const result = await analyseVideo(
+        uploadedUrl,
+        (progress) => {
+          if (!abort.signal.aborted) setAnalysisState({ status: 'running', progress });
+        },
+        abort.signal
+      );
+      if (abort.signal.aborted) return;
+      analysisRef.current = result;
+      setAnalysisState({
+        status: 'done',
+        frames: result.frames.length,
+        ballFrames: result.frames.filter((f) => f.boxes.some((b) => b.conf >= confThreshold)).length,
+      });
+      setDetectionMode('ai');
+      handleReset();
+      setIsPlaying(true);
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      console.error(error);
+      setAnalysisState({
+        status: 'failed',
+        message: 'The AI analysis could not run in this browser. Color detection still works.',
+      });
+    }
+  };
+
+  const handleCancelAnalysis = () => {
+    analysisAbortRef.current?.abort();
+    setAnalysisState({ status: 'idle' });
+  };
+
   const handleTrackerMode = (mode: TrackerMode) => {
     setTrackerMode(mode);
     (mode === 'kalman' ? kalmanRef : byteTrackRef).current.reset();
@@ -851,6 +926,9 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
               playbackRate={playbackRate}
               onPlaybackRate={setPlaybackRate}
               onCornerPreset={setCourtCorners}
+              analysis={analysisState}
+              onAnalyse={handleAnalyse}
+              onCancelAnalysis={handleCancelAnalysis}
             />
           )}
 
@@ -861,7 +939,8 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
             trackerMode={trackerMode}
             onTrackerMode={handleTrackerMode}
             detectionMode={detectionMode}
-            onDetectionMode={setDetectionMode}
+            onDetectionMode={handleDetectionMode}
+            aiReady={sourceMode === 'uploaded' && analysisState.status === 'done'}
             confThreshold={confThreshold}
             onConfThreshold={setConfThreshold}
             calibratingCorners={calibratingCorners}

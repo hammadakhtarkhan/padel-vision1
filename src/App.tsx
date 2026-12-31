@@ -1,6 +1,6 @@
 /**
  * @license
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: AGPL-3.0-only
  */
 
 import { useState } from 'react';
@@ -52,6 +52,23 @@ export default function App() {
         {activeTab === 'codebase' && <CodebaseView onExportProject={handleExportProject} />}
         {activeTab === 'guide' && <TrainingGuideView />}
       </main>
+
+      <footer className="border-t border-slate-200 bg-white">
+        <p className="max-w-[1440px] mx-auto px-6 py-4 text-xs text-slate-500">
+          Open source under AGPL-3.0:{' '}
+          <a
+            href="https://github.com/hammadakhtarkhan/padel-vision1"
+            className="font-medium text-blue-700 hover:underline"
+          >
+            source code
+          </a>
+          . AI model trained with Ultralytics YOLO on{' '}
+          <a href="https://doi.org/10.5281/zenodo.14653706" className="font-medium text-blue-700 hover:underline">
+            PadelTracker100
+          </a>{' '}
+          (CC BY 4.0).
+        </p>
+      </footer>
     </div>
   );
 }

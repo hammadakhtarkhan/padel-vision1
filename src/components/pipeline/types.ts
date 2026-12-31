@@ -1,3 +1,4 @@
+import type { DetectionMode } from '../../cv/ballDetector';
 import type { Point2D } from '../../cv/homography';
 import type { LiveShotEstimate } from '../../cv/shotClassifier';
 import type { TrackedBallState } from '../../cv/trackers';
@@ -6,6 +7,9 @@ import type { BounceSurface, PredictedBounce } from '../../cv/trajectoryPhysics'
 /** Internal processing resolution; uploaded videos are letterboxed into it. */
 export const CANVAS_W = 960;
 export const CANVAS_H = 540;
+
+/** 'ai' plays back the detections of a finished video analysis. */
+export type BallSource = DetectionMode | 'ai';
 
 export type CourtCorners = [Point2D, Point2D, Point2D, Point2D];
 

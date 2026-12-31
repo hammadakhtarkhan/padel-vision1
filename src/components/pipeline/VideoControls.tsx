@@ -1,4 +1,5 @@
 import { DEFAULT_NORMALIZED_COURT_CORNERS } from '../../cv/homography';
+import { AiAnalysis, type AnalysisState } from './AiAnalysis';
 import type { CourtCorners } from './types';
 
 const WIDE_LOW_CORNERS: CourtCorners = [
@@ -16,6 +17,9 @@ interface VideoControlsProps {
   playbackRate: number;
   onPlaybackRate: (rate: number) => void;
   onCornerPreset: (corners: CourtCorners) => void;
+  analysis: AnalysisState;
+  onAnalyse: () => void;
+  onCancelAnalysis: () => void;
 }
 
 /** Seek bar, playback speed and court presets for an uploaded video. */
@@ -27,6 +31,9 @@ export function VideoControls({
   playbackRate,
   onPlaybackRate,
   onCornerPreset,
+  analysis,
+  onAnalyse,
+  onCancelAnalysis,
 }: VideoControlsProps) {
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
@@ -90,6 +97,8 @@ export function VideoControls({
               </button>
             </div>
           </div>
+
+          <AiAnalysis state={analysis} onStart={onAnalyse} onCancel={onCancelAnalysis} />
         </>
       )}
     </div>

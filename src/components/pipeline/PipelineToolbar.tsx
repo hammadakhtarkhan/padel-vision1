@@ -1,6 +1,6 @@
 import { Crosshair, Pause, Play, RotateCcw } from 'lucide-react';
-import type { DetectionMode } from '../../cv/ballDetector';
 import type { TrackerMode } from '../../cv/trackers';
+import type { BallSource } from './types';
 
 interface PipelineToolbarProps {
   isPlaying: boolean;
@@ -8,8 +8,10 @@ interface PipelineToolbarProps {
   onReset: () => void;
   trackerMode: TrackerMode;
   onTrackerMode: (mode: TrackerMode) => void;
-  detectionMode: DetectionMode;
-  onDetectionMode: (mode: DetectionMode) => void;
+  detectionMode: BallSource;
+  onDetectionMode: (mode: BallSource) => void;
+  /** True once the current video has been analysed by the model. */
+  aiReady: boolean;
   confThreshold: number;
   onConfThreshold: (value: number) => void;
   calibratingCorners: boolean;
@@ -24,6 +26,7 @@ export function PipelineToolbar({
   onTrackerMode,
   detectionMode,
   onDetectionMode,
+  aiReady,
   confThreshold,
   onConfThreshold,
   calibratingCorners,
@@ -85,6 +88,19 @@ export function PipelineToolbar({
         </div>
 
         <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg border border-slate-200">
+          {aiReady && (
+            <button
+              type="button"
+              onClick={() => onDetectionMode('ai')}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                detectionMode === 'ai'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              AI Model
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onDetectionMode('hybrid')}
