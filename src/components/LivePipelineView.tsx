@@ -6,6 +6,7 @@ import {
   type DetectionMode,
 } from '../cv/ballDetector';
 import { BallFlightEstimator, type FlightState } from '../cv/ballFlight';
+import { FrameTiming } from '../cv/frameTiming';
 import { projectPoint, recoverCamera } from '../cv/camera';
 import {
   buildCourtHomographies,
@@ -131,6 +132,7 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
   const courtTrailRef = useRef<Point2D[]>([]);
   const shownSpeedKmhRef = useRef(0);
   const mediaTimeRef = useRef<number | null>(null);
+  const frameTimingRef = useRef(new FrameTiming());
   const lastSimTimeRef = useRef(-1);
   /** Total length of the demo rallies already played, so that logged times keep increasing. */
   const demoElapsedRef = useRef(0);
@@ -191,6 +193,7 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
     flightRef.current.reset();
     lastBounceTraceRef.current = null;
     lastVideoTimeRef.current = -1;
+    frameTimingRef.current.reset();
     cachedCvRef.current = null;
     peakSpeedRef.current = 0;
     speedSumRef.current = 0;
@@ -322,6 +325,7 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
           courtTrailRef.current = [];
           flightRef.current.reset();
           shotClassifierRef.current.reset();
+          frameTimingRef.current.reset();
           lastBounceTraceRef.current = null;
           cachedCvRef.current = null;
         }
@@ -354,7 +358,9 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
               ? Math.max(1 / 120, Math.min(0.12, currVidTime - lastVideoTimeRef.current))
               : 1 / 30;
           lastVideoTimeRef.current = currVidTime;
-          simTimeSec = currVidTime;
+          const timing = frameTimingRef.current.update(currVidTime, frameImageData);
+          simTimeSec = timing.time;
+          if (timing.repeated && cachedCvRef.current) shouldRunCv = false;
           if (isNewFrame) frameCounterRef.current += 1;
         }
       }
@@ -696,6 +702,7 @@ export function LivePipelineView({ active }: LivePipelineViewProps) {
     setVideoTime(timeSec);
     if (videoElemRef.current) videoElemRef.current.currentTime = timeSec;
     lastVideoTimeRef.current = -1;
+    frameTimingRef.current.reset();
     cachedCvRef.current = null;
     detectorRef.current.reset();
     pixelTrailRef.current = [];

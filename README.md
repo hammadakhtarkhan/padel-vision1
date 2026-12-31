@@ -5,8 +5,7 @@ speed, bounces and shot types. Everything runs in the browser; videos never leav
 
 ![Live pipeline with the ball's flight, predicted landing and court map](docs/live-pipeline.png)
 
-> **Status:** early version. Accuracy has been measured on simulated rallies only, not yet on
-> real match footage. See [Accuracy](#accuracy) and [Limitations](#limitations).
+> **Status:** early version. Measured on simulated rallies and on one real professional rally. See [Accuracy](#accuracy) and [Limitations](#limitations).
 
 ## Features
 
@@ -67,8 +66,25 @@ Speeds are only shown once the flight has been observed for long enough to be tr
 
 ## Accuracy
 
+### Professional match footage
+
+One 20-second rally from a match the detector was not trained on, compared with 29 events marked by
+hand. A small sample, so treat it as a first indication:
+
+| | Trained YOLO model (Python) | Color detection (web app) |
+|---|---|---|
+| Ball found per frame | 87% | tracked in about 20% |
+| Bounces with the right surface | 9 of 13 | hardly any |
+| Racket hits | 9 of 16 | few |
+| Events found, any label | 24 of 29 | - |
+
+Objects of known height (net, near glass, near fence) appear within about 15 pixels of where the camera model
+predicts them in Full HD. Speeds on real footage could not be checked, as no reference exists.
+
+### Simulated rallies
+
 Measured on the three built-in demo rallies at 30 and 60 fps, where the true values are known.
-The demos follow the same physics the method assumes, so expect lower accuracy on real footage:
+The demos follow the same physics the method assumes:
 
 | | Result |
 |---|---|
@@ -78,15 +94,16 @@ The demos follow the same physics the method assumes, so expect lower accuracy o
 | Typical speed error in flight | about 1 km/h |
 | Average shot speed error | about 2 km/h |
 
-`npm test` runs similar checks with simulated detection noise.
+`npm test` runs similar checks with simulated detection noise, and on ball positions from the real rally
+(PadelTracker100, CC BY 4.0; see `tests/fixtures/realRally.json`).
 
 ## Limitations
 
-- Real match footage has not been validated yet.
+- Fast exchanges at the net are the weak spot: hits are missed or taken for bounces.
 - Slow-motion clips give wrong speeds, because the method relies on real gravity.
 - Moving or zooming cameras are not supported; strong lens distortion reduces accuracy.
-- Detection in the browser uses color and motion, not a trained neural network. Other small
-  yellow moving objects can confuse it. **Motion-First** mode is less accurate.
+- Detection in the browser uses color and motion, not a trained neural network, and does not work
+  reliably on broadcast footage. Use the Python version with a trained model there. **Motion-First** mode is less accurate.
 - Very fast smashes can read low, since the ball is only visible for a few frames.
 - The Python project has no trained weights. A Colab notebook in `python/notebooks/` trains them on a public
   research dataset. This project is MIT licensed, but Ultralytics YOLO and models trained with it are AGPL-3.0.

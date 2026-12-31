@@ -102,6 +102,13 @@ interface Explanation extends Hypothesis {
 const diag = (values: number[]): number[][] =>
   values.map((v, i) => values.map((_, j) => (i === j ? v : 0)));
 
+/** Where each pair stands, and which way they hit: always toward the other half. */
+const HALVES = [
+  { y: PADEL_COURT_LENGTH_M / 4 - 0.5, towardNet: 1 },
+  { y: (PADEL_COURT_LENGTH_M * 3) / 4 + 0.5, towardNet: -1 },
+];
+const LAUNCH_VARIANCE = [25, 49, 16];
+
 const NEW_BALL: Gaussian = {
   mean: [PADEL_COURT_WIDTH_M / 2, PADEL_COURT_LENGTH_M / 2, 1.2, 0, 0, 1.5],
   cov: diag([16, 64, 0.6, 36, 225, 20]),
@@ -274,19 +281,34 @@ function hypotheses(arriving: Fit, relinearize: (constrained: Fit) => Fit): Hypo
     constraints.reduce(constrain, relinearize(constraints.reduce(constrain, arriving)));
   const out: Hypothesis[] = [
     { kind: 'none', cost: arriving.cost, before: arriving, prior: applyImpact(arriving, [1, 1, 1], 0.8) },
-    { kind: 'new-ball', cost: arriving.cost + 16, before: null, prior: NEW_BALL },
   ];
 
-  // A player hits the ball at a reachable height and can send it anywhere
-  const hit = meet([{ axis: 2, value: 1.2, sigma: 0.6 }]);
-  const hitCov = diag([0.25, 0.25, 0.09, 36, 225, 20]);
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) hitCov[i][j] += hit.cov[i][j];
-  out.push({
-    kind: 'racket',
-    cost: hit.cost + 6,
-    before: hit,
-    prior: { mean: [...hit.mean.slice(0, 3), 0, 0, 1.5], cov: hitCov },
-  });
+  // A player hits the ball at a reachable height, from their own half toward the other one.
+  // That direction is what tells a hit near the camera from one far away.
+  for (const half of HALVES) {
+    const launch = [0, half.towardNet * 13, 1.5];
+    const hit = meet([
+      { axis: 2, value: 1.2, sigma: 0.6 },
+      { axis: 1, value: half.y, sigma: 3 },
+    ]);
+    const cov = diag([0.25, 0.25, 0.09, ...LAUNCH_VARIANCE]);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) cov[i][j] += hit.cov[i][j];
+    out.push({
+      kind: 'racket',
+      cost: hit.cost + 5,
+      before: hit,
+      prior: { mean: [...hit.mean.slice(0, 3), ...launch], cov },
+    });
+    out.push({
+      kind: 'new-ball',
+      cost: arriving.cost + 16,
+      before: null,
+      prior: {
+        mean: [PADEL_COURT_WIDTH_M / 2, half.y, 1.2, ...launch],
+        cov: diag([9, 9, 0.4, ...LAUNCH_VARIANCE]),
+      },
+    });
+  }
 
   const onFloor: Constraint = { axis: 2, value: BALL_RADIUS_M, sigma: 0.05 };
   const ground = meet([onFloor]);

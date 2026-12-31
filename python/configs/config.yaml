@@ -2,7 +2,7 @@ detection:
   model_path: runs/detect/padel_ball/weights/best.pt
   conf_threshold: 0.25
   iou_threshold: 0.45
-  imgsz: 640
+  imgsz: 1280   # use the size the model was trained with; the ball is only a few pixels wide
   tile_sahi: false
   tile_overlap: 0.20
 

@@ -10,6 +10,7 @@ from scripts import prepare_dataset
 from src import main as pipeline
 from src.trajectory.ball_flight import Ballistics, BallFlightEstimator
 from src.utils.homography import CourtCamera
+from src.utils.video_utils import original_timing
 
 W, H, FPS = 960, 540, 60
 CORNERS = [(0.295, 0.255), (0.705, 0.255), (0.875, 0.865), (0.125, 0.865)]
@@ -119,3 +120,32 @@ def test_prepare_dataset_never_deletes_its_source(tmp_path, monkeypatch, source,
     with pytest.raises(SystemExit):
         run_prepare(monkeypatch, tmp_path / source, tmp_path / dest)
     assert (tmp_path / source / "train" / "images" / "a.jpg").exists()
+
+
+def test_repeated_frames_are_removed_and_retimed():
+    times = [i / 30 for i in range(120)]
+    changes = [0.05 if i % 6 == 0 and i else 1.0 for i in range(120)]
+    result = original_timing(times, changes)
+    assert result.count(None) == 19
+    kept = [t for t in result[6:114] if t is not None]
+    assert np.diff(kept) == pytest.approx(1 / 25)
+
+
+def test_ordinary_timing_is_left_alone():
+    times = [i / 30 for i in range(120)]
+    changes = [0.1 if i in (7, 30, 31, 55, 90, 104) else 1.0 for i in range(120)]
+    assert original_timing(times, changes) == times
+
+
+def test_professional_rally():
+    """Real match footage with hand-marked events; credits are in the fixture."""
+    rally = json.loads((ROOT.parent / "tests" / "fixtures" / "realRally.json").read_text(encoding="utf-8"))
+    flight = BallFlightEstimator(CourtCamera(rally["corners"], rally["width"], rally["height"]))
+    found = [i for _, t, x, y in rally["ball"] for i in flight.step(t, (x, y))]
+    correct = 0
+    for time, kind in rally["events"]:
+        match = next((f for f in found if f.kind == kind and abs(f.time_s - time) < 0.11), None)
+        if match:
+            found = [f for f in found if f is not match]
+            correct += 1
+    assert correct >= 17

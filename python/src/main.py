@@ -11,7 +11,7 @@ from src.tracking.kalman_tracker import KalmanBallTracker
 from src.trajectory.ball_flight import BallFlightEstimator
 from src.trajectory.bounce_predictor import TrajectoryForecast, classify_court_zone, forecast_flight
 from src.utils.homography import CourtCamera
-from src.utils.video_utils import get_video_metadata, read_frames
+from src.utils.video_utils import get_video_metadata, read_frames, scan_timing
 
 LIME, SKY, AMBER, WHITE = (53, 230, 163), (248, 189, 56), (11, 158, 245), (255, 255, 255)
 # Speeds count once their relative error is below this; early in a flight they are still vague
@@ -100,9 +100,17 @@ def main(argv=None):
     previous_t = None
     trail = []
     speed_kmh = 0.0
+    timing = scan_timing(args.video, fallback_fps=fps)
+    repeats = timing.count(None)
+    if repeats:
+        print(f"This video was converted from a lower frame rate: skipping {repeats} repeated frames.")
 
     try:
-        for t_sec, frame in read_frames(args.video, fallback_fps=fps):
+        for t_sec, (_, frame) in zip(timing, read_frames(args.video, fallback_fps=fps)):
+            if t_sec is None:
+                writer.write(annotated)
+                frame_idx += 1
+                continue
             dt = t_sec - previous_t if previous_t is not None else 1.0 / fps
             previous_t = t_sec
             track = tracker.update(detector.detect(frame), dt=dt)
@@ -144,7 +152,8 @@ def main(argv=None):
                 cv2.putText(frame, f"Ball: {speed_kmh:.1f} km/h{shot_label} | Tracker: {tracker_name}", (20, 36),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.72, WHITE, 2)
 
-            writer.write(frame)
+            annotated = frame
+            writer.write(annotated)
             frame_idx += 1
     finally:
         writer.release()

@@ -251,15 +251,16 @@ class BallFlightEstimator:
         if len(self.pending) >= 4 and s[0] - self.pending[0][0] >= DECISION_WINDOW_S:
             self._decide(out)
 
+    def _residuals(self, samples) -> np.ndarray:
+        """Squared pixel distance between the fitted path and each sample."""
+        flown = [self.physics.fly(self.fit.mean[:3], self.fit.mean[3:], t - self.start_t)[0] for t, _, _ in samples]
+        return np.array([np.sum((self.camera.project(p) - s[1:]) ** 2) for p, s in zip(flown, samples)])
+
     def _adapt_noise(self):
         if not self.fit or len(self.samples) < 8:
             return
         recent = self.samples[-12:]
-        total = 0.0
-        for t, u, v in recent:
-            pos, _ = self.physics.fly(self.fit.mean[:3], self.fit.mean[3:], t - self.start_t)
-            total += float(np.sum((self.camera.project(pos) - (u, v)) ** 2))
-        rms = np.sqrt(total / (2 * len(recent) - 4))
+        rms = np.sqrt(self._residuals(recent).sum() / (2 * len(recent) - 4))
         self.noise_px = float(np.clip(self.noise_px * 0.95 + rms * 0.05, *NOISE_RANGE_PX))
 
     def _gate(self, now: _Estimate, at: np.ndarray) -> float:
@@ -349,18 +350,21 @@ class BallFlightEstimator:
                 result = _constrain(result, *c)
             return result
 
-        out = [
-            _Hypothesis((), arriving.cost, arriving, _impact(arriving, np.ones(3), 0.8)),
-            _Hypothesis(("racket",), arriving.cost + 16, None, _new_ball()),
-        ]
+        out = [_Hypothesis((), arriving.cost, arriving, _impact(arriving, np.ones(3), 0.8))]
 
-        # A player hits the ball at a reachable height and can send it anywhere
-        hit = meet((2, 1.2, 0.6))
-        cov = np.diag([0.25, 0.25, 0.09, 36.0, 225.0, 20.0])
-        cov[:3, :3] += hit.cov[:3, :3]
-        out.append(
-            _Hypothesis(("racket",), hit.cost + 6, hit, _Estimate(np.append(hit.mean[:3], [0, 0, 1.5]), cov))
-        )
+        # A player hits the ball at a reachable height, from their own half toward the other one.
+        # That direction is what tells a hit near the camera from one far away.
+        for half_y, toward_net in ((4.5, 1.0), (15.5, -1.0)):
+            launch = np.array([0.0, toward_net * 13.0, 1.5])
+            spread = [25.0, 49.0, 16.0]
+            hit = meet((2, 1.2, 0.6), (1, half_y, 3.0))
+            cov = np.diag([0.25, 0.25, 0.09, *spread])
+            cov[:3, :3] += hit.cov[:3, :3]
+            out.append(_Hypothesis(("racket",), hit.cost + 5, hit, _Estimate(np.append(hit.mean[:3], launch), cov)))
+            start = np.concatenate([[COURT_W / 2, half_y, 1.2], launch])
+            out.append(
+                _Hypothesis(("racket",), arriving.cost + 16, None, _Estimate(start, np.diag([9.0, 9.0, 0.4, *spread])))
+            )
 
         ground = meet((2, BALL_RADIUS_M, 0.05))
         if ground.mean[5] < 0:
