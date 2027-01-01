@@ -2,7 +2,12 @@
 
 **No labeled footage yet?** Open `notebooks/train_ball_detector_colab.ipynb` in [Google Colab](https://colab.research.google.com)
 (File > Upload notebook). It trains on two professional matches from the PadelTracker100 research dataset, using
-Colab's GPU. The phases below are for training on your own footage, which you will still want for your own courts.
+Colab's GPU.
+
+**Already have a model?** `notebooks/improve_ball_detector_colab.ipynb` continues training with more datasets and your
+own clips. It pre-labels the clips for you and keeps the new model only if it beats the old one on separate clips.
+
+The phases below describe training from your own footage step by step.
 
 ## Phase 1: Collect Videos
 - Collect 15-25 short 1080p clips (10-40s rallies) across side, rear, and high camera angles.

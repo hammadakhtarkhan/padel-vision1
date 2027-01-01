@@ -31,6 +31,7 @@ const SUMMARIES: Array<[path: string, summary: string]> = [
   ['scripts/prepare_dataset.py', 'Organizes Roboflow YOLOv8 export into data/padel_ball_dataset/ and validates data.yaml.'],
   ['scripts/train_ball_detector.py', 'One-command wrapper launching YOLOv8 training with recommended padel hyperparameters.'],
   ['notebooks/train_ball_detector_colab.ipynb', 'Google Colab notebook that trains the ball detector on the PadelTracker100 research dataset.'],
+  ['notebooks/improve_ball_detector_colab.ipynb', 'Google Colab notebook that improves an existing model with more datasets and your own clips.'],
   ['TRAINING_GUIDE.md', '6-phase guide covering footage collection, frame extraction, Roboflow annotation, training, and debugging.'],
 ];
 
