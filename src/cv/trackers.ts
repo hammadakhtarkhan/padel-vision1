@@ -1,4 +1,5 @@
 import type { BallDetection } from './ballDetector';
+import type { Point2D } from './homography';
 
 export type TrackerMode = 'kalman' | 'bytetrack';
 
@@ -17,6 +18,8 @@ export interface TrackedBallState {
   age: number;
   lostFrames: number;
   innovationPx: number;
+  /** Raw detection matched this frame, unsmoothed; null while coasting. */
+  measurement: Point2D | null;
 }
 
 /**
@@ -93,6 +96,7 @@ export class KalmanBallTracker {
         age: this.age,
         lostFrames: 0,
         innovationPx: 0,
+        measurement: { x: best.cx, y: best.cy },
       };
     }
 
@@ -195,6 +199,7 @@ export class KalmanBallTracker {
         age: this.age,
         lostFrames: this.lostFrames,
         innovationPx: 0,
+        measurement: null,
       };
     }
 
@@ -221,6 +226,7 @@ export class KalmanBallTracker {
         age: this.age,
         lostFrames: 0,
         innovationPx: 0,
+        measurement: { x: chosen.cx, y: chosen.cy },
       };
     }
 
@@ -271,6 +277,7 @@ export class KalmanBallTracker {
       age: this.age,
       lostFrames: 0,
       innovationPx,
+      measurement: { x: chosen.cx, y: chosen.cy },
     };
   }
 }
@@ -328,6 +335,7 @@ export class ByteTrackBallTracker {
           age: 1,
           lostFrames: 0,
           innovationPx: 0,
+          measurement: null,
         },
       },
     ];

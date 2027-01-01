@@ -2,5 +2,5 @@
   "name": "PadelVision",
   "description": "Computer vision studio for padel ball detection, Kalman and ByteTrack tracking, physics trajectory forecasting, bounce prediction, and YOLOv8 training workflows.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

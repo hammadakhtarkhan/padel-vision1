@@ -31,7 +31,7 @@ export function CodebaseView({ onExportProject }: CodebaseViewProps) {
             PadelVision Python &amp; YOLOv8 Repository
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Complete production-ready source tree covering YOLOv8 detection, Kalman and ByteTrack tracking, court homography, bounce prediction, and automation scripts.
+            Offline version of the pipeline: YOLOv8 ball detection, tracking, 3D flight reconstruction, bounce and shot analysis, plus dataset and training scripts.
           </p>
         </div>
 

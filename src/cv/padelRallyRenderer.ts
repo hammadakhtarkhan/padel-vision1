@@ -1,82 +1,17 @@
 import {
-  applyHomography,
   buildCourtHomographies,
   DEFAULT_NORMALIZED_COURT_CORNERS,
+  NET_Y_M,
   PADEL_COURT_LENGTH_M,
-  PADEL_COURT_WIDTH_M,
   type Point2D,
 } from './homography';
-
-export type RallyScenarioId = 'bandeja-glass' | 'lob-corner' | 'fast-drive';
-
-export interface RallyScenarioMeta {
-  id: RallyScenarioId;
-  label: string;
-  description: string;
-  durationSec: number;
-}
-
-export const RALLY_SCENARIOS: RallyScenarioMeta[] = [
-  {
-    id: 'bandeja-glass',
-    label: 'Bandeja & Back Glass',
-    description: 'Deep overhead bandeja bouncing into rear glass wall with counter-drive',
-    durationSec: 8.5,
-  },
-  {
-    id: 'lob-corner',
-    label: 'High Lob & Side Glass',
-    description: 'Defensive lob dropping into the corner boquilla (back + side glass double rebound)',
-    durationSec: 9.0,
-  },
-  {
-    id: 'fast-drive',
-    label: 'Net Volley & Smash',
-    description: 'Rapid cross-court net exchange ending in an angled smash off the glass',
-    durationSec: 7.5,
-  },
-];
-
-interface Ball3D {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-}
-
-interface ShotImpulse {
-  triggerTime: number;
-  pos: [number, number, number];
-  vel: [number, number, number];
-  label: string;
-}
-
-const SCENARIO_SHOTS: Record<RallyScenarioId, ShotImpulse[]> = {
-  'bandeja-glass': [
-    { triggerTime: 0.0, pos: [2.2, 17.5, 1.1], vel: [2.6, -13.5, 4.9], label: 'Deep Serve' },
-    { triggerTime: 1.8, pos: [7.6, 2.2, 1.3], vel: [-3.4, 10.8, 6.2], label: 'Defensive Lob' },
-    { triggerTime: 3.7, pos: [3.2, 14.5, 2.2], vel: [3.8, -15.4, 2.9], label: 'Cross Bandeja' },
-    { triggerTime: 5.9, pos: [8.4, 1.8, 0.9], vel: [-4.1, 14.2, 3.8], label: 'Glass Counter' },
-  ],
-  'lob-corner': [
-    { triggerTime: 0.0, pos: [7.8, 16.5, 0.9], vel: [-2.8, -11.4, 7.6], label: 'High Cross Lob' },
-    { triggerTime: 2.6, pos: [1.9, 1.6, 1.1], vel: [4.2, 13.8, 4.1], label: 'Bajada Drive' },
-    { triggerTime: 4.9, pos: [7.9, 16.9, 0.85], vel: [-5.1, -12.8, 6.8], label: 'Corner Lob' },
-    { triggerTime: 7.1, pos: [1.4, 2.0, 1.0], vel: [3.4, 14.5, 3.6], label: 'Chiquita' },
-  ],
-  'fast-drive': [
-    { triggerTime: 0.0, pos: [3.4, 13.2, 1.15], vel: [3.6, -17.8, 2.4], label: 'Net Volley' },
-    { triggerTime: 1.4, pos: [7.4, 5.4, 1.05], vel: [-4.4, 17.2, 2.6], label: 'Body Drive' },
-    { triggerTime: 2.8, pos: [2.6, 14.2, 1.2], vel: [5.2, -19.2, 2.2], label: 'Angle Volley' },
-    { triggerTime: 4.3, pos: [8.5, 4.5, 1.0], vel: [-2.9, 11.2, 6.9], label: 'Short Lob' },
-    { triggerTime: 5.9, pos: [4.6, 12.6, 2.55], vel: [4.3, -21.5, -1.8], label: 'Flat Smash' },
-  ],
-};
+import { projectPoint, recoverCamera, type ProjectionMatrix } from './camera';
+import { drawPlayer, KITS } from './drawPlayer';
+import { planPlayers, type PlayerMotion } from './playerMotion';
+import { rallyContacts, RallySimulation, type RallyScenarioId } from './rallySimulation';
 
 /**
- * Simulates 3D padel ball physics and renders a broadcast-perspective court video frame
+ * Runs a simulated rally and renders a broadcast-perspective court video frame
  * onto an offscreen HTMLCanvasElement.
  */
 export class PadelRallyVideoSynthesizer {
@@ -84,13 +19,10 @@ export class PadelRallyVideoSynthesizer {
   private ctx: CanvasRenderingContext2D;
   private width: number;
   private height: number;
-  private homographies: NonNullable<ReturnType<typeof buildCourtHomographies>>;
+  private camera: ProjectionMatrix;
 
-  private scenario: RallyScenarioId = 'bandeja-glass';
-  private simTime = 0;
-  private shotIndex = 0;
-  private ball: Ball3D = { x: 2.2, y: 17.5, z: 1.1, vx: 2.6, vy: -13.5, vz: 4.9 };
-  private actualEvents: Array<{ time: number; surface: 'ground' | 'back-glass' | 'side-glass'; x: number; y: number }> = [];
+  private simulation = new RallySimulation();
+  private players: PlayerMotion[] = [];
 
   constructor(width = 960, height = 540) {
     this.width = width;
@@ -104,157 +36,41 @@ export class PadelRallyVideoSynthesizer {
 
     const h = buildCourtHomographies(DEFAULT_NORMALIZED_COURT_CORNERS, width, height);
     if (!h) throw new Error('Could not initialize default court homography');
-    this.homographies = h;
-
+    const camera = recoverCamera(h.courtToPixel, width, height);
+    if (!camera) throw new Error('Could not recover default camera');
+    this.camera = camera;
     this.setScenario('bandeja-glass');
   }
 
   public setScenario(id: RallyScenarioId): void {
-    this.scenario = id;
-    this.simTime = 0;
-    this.shotIndex = 0;
-    this.actualEvents = [];
-    const first = SCENARIO_SHOTS[id][0];
-    this.ball = {
-      x: first.pos[0],
-      y: first.pos[1],
-      z: first.pos[2],
-      vx: first.vel[0],
-      vy: first.vel[1],
-      vz: first.vel[2],
-    };
-    this.shotIndex = 1;
+    this.simulation.setScenario(id);
+    this.players = planPlayers(rallyContacts(id), this.simulation.getDuration());
   }
 
   public getTime(): number {
-    return this.simTime;
+    return this.simulation.getTime();
   }
 
   public getDuration(): number {
-    return RALLY_SCENARIOS.find((s) => s.id === this.scenario)?.durationSec ?? 8.5;
+    return this.simulation.getDuration();
   }
 
   public getGroundTruthPixel(): Point2D {
-    return this.project3D(this.ball.x, this.ball.y, this.ball.z);
-  }
-
-  public getRecentActualEvents(): typeof this.actualEvents {
-    return this.actualEvents;
+    const { x, y, z } = this.simulation.getBall();
+    return this.project3D(x, y, z);
   }
 
   private project3D(xM: number, yM: number, zM: number): Point2D {
-    const base = applyHomography(this.homographies.courtToPixel, { x: xM, y: yM });
-    // Perspective vertical pixel scale increases smoothly closer to camera (higher yM)
-    const depthFactor = 0.56 + (yM / PADEL_COURT_LENGTH_M) * 0.72;
-    const pxPerMeterZ = 34 * depthFactor;
-    return {
-      x: base.x,
-      y: base.y - zM * pxPerMeterZ,
-    };
+    return projectPoint(this.camera, { x: xM, y: yM, z: zM });
   }
 
   public step(dt: number): ImageData {
-    const safeDt = Math.min(0.05, Math.max(0.005, dt));
-    const subSteps = 3;
-    const subDt = safeDt / subSteps;
-    const shots = SCENARIO_SHOTS[this.scenario];
-    const duration = this.getDuration();
+    this.simulation.step(dt);
+    return this.renderCurrentFrame();
+  }
 
-    for (let s = 0; s < subSteps; s++) {
-      this.simTime += subDt;
-      if (this.simTime >= duration) {
-        this.setScenario(this.scenario);
-        break;
-      }
-
-      if (this.shotIndex < shots.length && this.simTime >= shots[this.shotIndex].triggerTime) {
-        const sh = shots[this.shotIndex];
-        this.ball = {
-          x: sh.pos[0],
-          y: sh.pos[1],
-          z: sh.pos[2],
-          vx: sh.vel[0],
-          vy: sh.vel[1],
-          vz: sh.vel[2],
-        };
-        this.shotIndex++;
-      }
-
-      // 3D Ballistic integration (gravity + mild aerodynamic drag)
-      const drag = Math.exp(-0.18 * subDt);
-      this.ball.vx *= drag;
-      this.ball.vy *= drag;
-      this.ball.vz = this.ball.vz * drag - 9.81 * subDt;
-
-      this.ball.x += this.ball.vx * subDt;
-      this.ball.y += this.ball.vy * subDt;
-      this.ball.z += this.ball.vz * subDt;
-
-      // Ground bounce
-      if (this.ball.z <= 0.035 && this.ball.vz < 0) {
-        this.ball.z = 0.035;
-        this.ball.vz = -this.ball.vz * 0.74;
-        this.ball.vx *= 0.93;
-        this.ball.vy *= 0.93;
-        this.actualEvents.push({
-          time: this.simTime,
-          surface: 'ground',
-          x: this.ball.x,
-          y: this.ball.y,
-        });
-      }
-
-      // Back glass walls (y = 0, y = 20)
-      if (this.ball.y <= 0.05 && this.ball.vy < 0 && this.ball.z <= 3.1) {
-        this.ball.y = 0.05;
-        this.ball.vy = -this.ball.vy * 0.80;
-        this.ball.vz *= 0.95;
-        this.actualEvents.push({
-          time: this.simTime,
-          surface: 'back-glass',
-          x: this.ball.x,
-          y: 0,
-        });
-      } else if (this.ball.y >= PADEL_COURT_LENGTH_M - 0.05 && this.ball.vy > 0 && this.ball.z <= 3.1) {
-        this.ball.y = PADEL_COURT_LENGTH_M - 0.05;
-        this.ball.vy = -this.ball.vy * 0.80;
-        this.actualEvents.push({
-          time: this.simTime,
-          surface: 'back-glass',
-          x: this.ball.x,
-          y: PADEL_COURT_LENGTH_M,
-        });
-      }
-
-      // Side glass walls (within 4m of ends)
-      const inSideGlass = this.ball.y <= 4.0 || this.ball.y >= 16.0;
-      if (inSideGlass && this.ball.z <= 3.0) {
-        if (this.ball.x <= 0.05 && this.ball.vx < 0) {
-          this.ball.x = 0.05;
-          this.ball.vx = -this.ball.vx * 0.80;
-          this.actualEvents.push({
-            time: this.simTime,
-            surface: 'side-glass',
-            x: 0,
-            y: this.ball.y,
-          });
-        } else if (this.ball.x >= PADEL_COURT_WIDTH_M - 0.05 && this.ball.vx > 0) {
-          this.ball.x = PADEL_COURT_WIDTH_M - 0.05;
-          this.ball.vx = -this.ball.vx * 0.80;
-          this.actualEvents.push({
-            time: this.simTime,
-            surface: 'side-glass',
-            x: PADEL_COURT_WIDTH_M,
-            y: this.ball.y,
-          });
-        }
-      }
-    }
-
-    if (this.actualEvents.length > 20) {
-      this.actualEvents = this.actualEvents.slice(-20);
-    }
-
+  /** Renders the current state without advancing the simulation (used while paused). */
+  public renderCurrentFrame(): ImageData {
     this.renderFrame();
     return this.ctx.getImageData(0, 0, this.width, this.height);
   }
@@ -377,6 +193,17 @@ export class PadelRallyVideoSynthesizer {
     drawSideGlass(0, 16, 20, 3.0);
     drawSideGlass(10, 16, 20, 3.0);
 
+    const time = this.simulation.getTime();
+    const drawTeam = (onSide: (y: number) => boolean) =>
+      this.players
+        .map((motion, i) => ({ pose: motion.poseAt(time), kit: KITS[i] }))
+        .filter(({ pose }) => onSide(pose.ground.y))
+        .sort((a, b) => a.pose.ground.y - b.pose.ground.y)
+        .forEach(({ pose, kit }) => drawPlayer(ctx, this.camera, pose, kit));
+
+    // Players beyond the net are partly hidden by it
+    drawTeam((y) => y <= NET_Y_M);
+
     // Center Net (y = 10, height = 0.88m)
     const nL0 = this.project3D(0, 10, 0);
     const nR0 = this.project3D(10, 10, 0);
@@ -397,51 +224,18 @@ export class PadelRallyVideoSynthesizer {
     ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Subtle moving player silhouettes (using cool navy/crimson colors so they don't trigger yellow ball HSV mask)
-    const drawPlayer = (pxM: number, pyM: number, jersey: string) => {
-      const foot = this.project3D(pxM, pyM, 0);
-      const head = this.project3D(pxM, pyM, 1.75);
-      const heightPx = Math.max(24, foot.y - head.y);
-      const bodyW = heightPx * 0.32;
-
-      // Ground shadow
-      ctx.beginPath();
-      ctx.ellipse(foot.x, foot.y, bodyW * 0.65, bodyW * 0.25, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.45)';
-      ctx.fill();
-
-      // Torso
-      ctx.fillStyle = jersey;
-      ctx.beginPath();
-      ctx.roundRect(foot.x - bodyW / 2, head.y + heightPx * 0.22, bodyW, heightPx * 0.45, 5);
-      ctx.fill();
-
-      // Shorts
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(foot.x - bodyW * 0.42, head.y + heightPx * 0.65, bodyW * 0.84, heightPx * 0.22);
-
-      // Head
-      ctx.beginPath();
-      ctx.arc(foot.x, head.y + heightPx * 0.12, bodyW * 0.3, 0, Math.PI * 2);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fill();
-    };
-
-    const sway = Math.sin(this.simTime * 1.8) * 0.55;
-    drawPlayer(2.6 + sway, 3.2, '#334155');
-    drawPlayer(7.4 - sway * 0.8, 3.8, '#334155');
-    drawPlayer(2.9 - sway * 0.6, 16.4, '#b91c1c');
-    drawPlayer(7.2 + sway * 0.7, 15.8, '#b91c1c');
+    drawTeam((y) => y > NET_Y_M);
 
     // Ball shadow on court floor
-    const shadowPos = this.project3D(this.ball.x, this.ball.y, 0);
-    const shadowScale = Math.max(0.35, 1 - this.ball.z / 7);
+    const ball = this.simulation.getBall();
+    const shadowPos = this.project3D(ball.x, ball.y, 0);
+    const shadowScale = Math.max(0.35, 1 - ball.z / 7);
     ctx.beginPath();
     ctx.ellipse(
       shadowPos.x,
       shadowPos.y,
-      6.5 * shadowScale,
-      3.0 * shadowScale,
+      4.6 * shadowScale,
+      2.0 * shadowScale,
       0,
       0,
       Math.PI * 2
@@ -450,9 +244,10 @@ export class PadelRallyVideoSynthesizer {
     ctx.fill();
 
     // Optic-yellow pressurized padel ball
-    const ballPos = this.project3D(this.ball.x, this.ball.y, this.ball.z);
-    const depthScale = 0.62 + (this.ball.y / PADEL_COURT_LENGTH_M) * 0.68;
-    const radiusPx = Math.max(5.5, 7.8 * depthScale);
+    const ballPos = this.project3D(ball.x, ball.y, ball.z);
+    const depthScale = 0.62 + (ball.y / PADEL_COURT_LENGTH_M) * 0.68;
+    // About twice life size, so the ball stays visible at this resolution
+    const radiusPx = Math.max(3.6, 5 * depthScale);
 
     const ballGrad = ctx.createRadialGradient(
       ballPos.x - radiusPx * 0.28,
@@ -510,14 +305,19 @@ export async function recordSampleRallyWebm(
 
   recorder.start(200);
 
-  const fps = 30;
-  const totalFrames = Math.round(durationSec * fps);
-  for (let i = 0; i < totalFrames; i++) {
-    synth.step(1 / fps);
-    if (onProgress && i % 6 === 0) {
-      onProgress(Math.round(((i + 1) / totalFrames) * 100));
+  // The recorder timestamps frames by wall clock, so advance the rally by the time that really
+  // passed; fixed steps would come out as slow motion whenever a frame is late
+  const startedAt = performance.now();
+  let simulated = 0;
+  while (simulated < durationSec - 0.02) {
+    await new Promise((r) => setTimeout(r, 1000 / 30));
+    const elapsed = Math.min(durationSec - 0.01, (performance.now() - startedAt) / 1000);
+    while (elapsed - simulated >= 0.005) {
+      const dt = Math.min(0.05, elapsed - simulated);
+      synth.step(dt);
+      simulated += dt;
     }
-    await new Promise((r) => setTimeout(r, 1000 / fps));
+    onProgress?.(Math.round((simulated / durationSec) * 100));
   }
 
   recorder.stop();

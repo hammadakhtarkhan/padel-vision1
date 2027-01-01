@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+__pycache__/
+.pytest_cache/
+venv/
+.venv/
+python/data/
+python/output/
+python/runs/
+*.pt
